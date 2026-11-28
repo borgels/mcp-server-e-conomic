@@ -430,6 +430,7 @@ const resultFiguresOutput = {
 const keyFiguresOutput = {
   type: 'object',
   properties: {
+    mode: { type: 'string', const: 'contract', description: 'Only in contract mode: the answer is a fixture.' },
     accountingYear: { type: 'string', description: 'The accounting year as e-conomic names it (2026 or 2025/2026).' },
     period: { type: 'integer', minimum: 1, maximum: 99 },
     fromDate: { type: 'string', pattern: OUTPUT_DATE },
@@ -467,6 +468,7 @@ const keyFiguresOutput = {
     },
   },
   required: ['accountingYear', 'currency', 'figures', 'balancesNow', 'invoicesNow'],
+  additionalProperties: false,
 } satisfies GatewayJsonObject;
 
 /** The input of the tools that create a sales document draft (invoice, quote, order). */
