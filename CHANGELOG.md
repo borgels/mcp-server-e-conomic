@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.27.0
+
+Answers in a fixed form in the embedded gateway. Additive for embedders.
+
+- `outputSchema` on `check_connection`, `company_context` and `key_figures` in
+  `economicGatewayTools` and `economicToolCatalog`: JSON Schema with an object
+  root for the `structuredContent` the server composes for them. Amounts are
+  numbers in the base currency rounded to two decimals, as before; dates are
+  ISO 8601; a value e-conomic did not give is `null`.
+- `company_context` keeps its form for every agreement: text fields are
+  strings (a number e-conomic gives, such as a zip code, is written as text),
+  `agreementNumber` and `moduleNumber` are whole numbers, and
+  `internationalLedger` is a boolean; anything else is `null`. Before, a field
+  could carry whichever scalar type e-conomic sent.
+- The contract fixture of `key_figures` has `currency`, as the live answer does.
+- `test/output-schema.test.ts` checks the live and contract answers against the
+  forms with Ajv.
+
 ## 0.26.0
 
 Changing draft quotes and draft orders in the embedded gateway (#106).

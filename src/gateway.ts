@@ -60,6 +60,13 @@ export interface GatewayToolDefinition {
   riskLevel: GatewayRiskLevel;
   enabledByDefault: boolean;
   inputSchema: GatewayJsonObject;
+  /**
+   * The fixed form of the tool's answer (MCP outputSchema), as JSON Schema with an object root, on the tools whose
+   * answer the server composes itself (check_connection, company_context, key_figures). A successful call returns
+   * its data as `structuredContent` in this form, so a host can list the form and check each answer against it.
+   * Absent on the tools that pass e-conomic's own records on as they are.
+   */
+  outputSchema?: GatewayJsonObject;
 }
 
 /**
@@ -210,6 +217,8 @@ export interface GatewayToolCatalogEntry {
   readonly riskLevel: GatewayRiskLevel;
   readonly enabledByDefault: boolean;
   readonly inputSchema: { readonly [key: string]: GatewayReadonlyJsonValue };
+  /** The fixed form of the tool's answer, when it has one (see GatewayToolDefinition.outputSchema). */
+  readonly outputSchema?: { readonly [key: string]: GatewayReadonlyJsonValue };
   /**
    * Every request the tool may make. For a narrow read tool these are exactly
    * the requests its enforced target list allows.
@@ -342,6 +351,122 @@ const emptyInput = {
   type: 'object',
   properties: {},
   additionalProperties: false,
+} satisfies GatewayJsonObject;
+
+/*
+ * The fixed forms of the answers the server composes itself (outputSchema). Amounts are numbers in the agreement's
+ * base currency, rounded to two decimals, as key_figures has always given them; dates are ISO 8601 (YYYY-MM-DD); a
+ * value e-conomic did not give is null. Each is checked against the answers in test/output-schema.test.ts.
+ */
+const OUTPUT_DATE = String.raw`^\d{4}-\d{2}-\d{2}$`;
+const nullableString = { type: ['string', 'null'] } satisfies GatewayJsonObject;
+const amount = { type: 'number', description: 'Amount in the base currency, rounded to two decimals.' } satisfies GatewayJsonObject;
+
+const checkConnectionOutput = {
+  type: 'object',
+  properties: { connected: { type: 'boolean', const: true } },
+  required: ['connected'],
+  additionalProperties: false,
+} satisfies GatewayJsonObject;
+
+const companyContextOutput = {
+  type: 'object',
+  properties: {
+    agreementNumber: { type: ['integer', 'null'] },
+    agreementType: nullableString,
+    company: {
+      type: 'object',
+      properties: {
+        name: nullableString,
+        addressLine1: nullableString,
+        addressLine2: nullableString,
+        zip: nullableString,
+        city: nullableString,
+        country: nullableString,
+        companyIdentificationNumber: { ...nullableString, description: 'CVR number.' },
+        vatNumber: nullableString,
+      },
+      required: ['name', 'addressLine1', 'addressLine2', 'zip', 'city', 'country', 'companyIdentificationNumber', 'vatNumber'],
+      additionalProperties: false,
+    },
+    modules: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { moduleNumber: { type: ['integer', 'null'] }, name: nullableString },
+        required: ['moduleNumber', 'name'],
+        additionalProperties: false,
+      },
+    },
+    settings: {
+      type: 'object',
+      properties: {
+        baseCurrency: { ...nullableString, description: 'ISO 4217 code of the base currency.' },
+        internationalLedger: { type: ['boolean', 'null'] },
+      },
+      required: ['baseCurrency', 'internationalLedger'],
+      additionalProperties: false,
+    },
+  },
+  required: ['agreementNumber', 'agreementType', 'company', 'modules', 'settings'],
+  additionalProperties: false,
+} satisfies GatewayJsonObject;
+
+const resultFiguresOutput = {
+  type: 'object',
+  properties: {
+    turnover: amount,
+    grossProfit: amount,
+    contributionMargin: amount,
+    resultBeforeDepreciation: amount,
+    operatingResult: amount,
+    resultBeforeTax: amount,
+    result: amount,
+  },
+  required: ['turnover', 'grossProfit', 'contributionMargin', 'resultBeforeDepreciation', 'operatingResult', 'resultBeforeTax', 'result'],
+  additionalProperties: false,
+} satisfies GatewayJsonObject;
+
+const keyFiguresOutput = {
+  type: 'object',
+  properties: {
+    accountingYear: { type: 'string', description: 'The accounting year as e-conomic names it (2026 or 2025/2026).' },
+    period: { type: 'integer', minimum: 1, maximum: 99 },
+    fromDate: { type: 'string', pattern: OUTPUT_DATE },
+    toDate: { type: 'string', pattern: OUTPUT_DATE },
+    currency: { type: 'string' },
+    figures: resultFiguresOutput,
+    balancesNow: {
+      type: 'object',
+      properties: { cash: amount, receivables: amount, supplierDebt: amount, vatOwed: amount },
+      required: ['cash', 'receivables', 'supplierDebt', 'vatOwed'],
+      additionalProperties: false,
+    },
+    invoicesNow: {
+      type: 'object',
+      properties: {
+        unpaidGross: { type: ['number', 'null'] },
+        unpaidCount: { type: ['integer', 'null'] },
+        overdueGross: { type: ['number', 'null'] },
+        overdueCount: { type: ['integer', 'null'] },
+      },
+      required: ['unpaidGross', 'unpaidCount', 'overdueGross', 'overdueCount'],
+      additionalProperties: false,
+    },
+    previousYear: {
+      type: 'object',
+      properties: {
+        accountingYear: { type: 'string' },
+        period: { type: 'integer', minimum: 1, maximum: 99 },
+        fromDate: { type: 'string', pattern: OUTPUT_DATE },
+        toDate: { type: 'string', pattern: OUTPUT_DATE },
+        figures: resultFiguresOutput,
+      },
+      required: ['accountingYear', 'figures'],
+      additionalProperties: false,
+    },
+  },
+  required: ['accountingYear', 'currency', 'figures', 'balancesNow', 'invoicesNow'],
 } satisfies GatewayJsonObject;
 
 /** The input of the tools that create a sales document draft (invoice, quote, order). */
@@ -1465,6 +1590,7 @@ const TOOL_SPECS: ToolSpec[] = [
     riskLevel: 'read',
     enabledByDefault: true,
     inputSchema: emptyInput,
+    outputSchema: checkConnectionOutput,
     broad: false,
     reads: [SELF],
     booking: false,
@@ -1477,6 +1603,7 @@ const TOOL_SPECS: ToolSpec[] = [
     riskLevel: 'read',
     enabledByDefault: true,
     inputSchema: emptyInput,
+    outputSchema: companyContextOutput,
     broad: false,
     reads: [SELF],
     booking: false,
@@ -1521,6 +1648,7 @@ const TOOL_SPECS: ToolSpec[] = [
     riskLevel: 'read',
     enabledByDefault: true,
     inputSchema: keyFiguresInput,
+    outputSchema: keyFiguresOutput,
     broad: false,
     reads: [],
     booking: false,
@@ -2039,6 +2167,7 @@ export const economicGatewayTools: GatewayToolDefinition[] = TOOL_SPECS.map(spec
   riskLevel: spec.riskLevel,
   enabledByDefault: spec.enabledByDefault,
   inputSchema: structuredClone(spec.inputSchema),
+  ...(spec.outputSchema ? { outputSchema: structuredClone(spec.outputSchema) } : {}),
 }));
 
 function deepFreeze<T>(value: T): T {
@@ -2068,6 +2197,7 @@ export const economicToolCatalog: readonly GatewayToolCatalogEntry[] = deepFreez
       riskLevel: spec.riskLevel,
       enabledByDefault: spec.enabledByDefault,
       inputSchema: structuredClone(spec.inputSchema),
+      ...(spec.outputSchema ? { outputSchema: structuredClone(spec.outputSchema) } : {}),
       upstream: upstreamOf(spec),
       broad: spec.broad,
       ...(defaultRead ? { defaultRead: { ...defaultRead } } : {}),
@@ -2442,35 +2572,42 @@ function companyContextFromSelf(self: unknown): GatewayJsonObject {
   const agreementType = asObject(source.agreementType);
   const modules = Array.isArray(source.modules) ? source.modules : [];
   return {
-    agreementNumber: scalar(source.agreementNumber),
-    agreementType: scalar(agreementType.name),
+    agreementNumber: integerOrNull(source.agreementNumber),
+    agreementType: textOrNull(agreementType.name),
     company: {
-      name: scalar(company.name),
-      addressLine1: scalar(company.addressLine1),
-      addressLine2: scalar(company.addressLine2),
-      zip: scalar(company.zip),
-      city: scalar(company.city),
-      country: scalar(company.country),
-      companyIdentificationNumber: scalar(company.companyIdentificationNumber),
-      vatNumber: scalar(company.vatNumber),
+      name: textOrNull(company.name),
+      addressLine1: textOrNull(company.addressLine1),
+      addressLine2: textOrNull(company.addressLine2),
+      zip: textOrNull(company.zip),
+      city: textOrNull(company.city),
+      country: textOrNull(company.country),
+      companyIdentificationNumber: textOrNull(company.companyIdentificationNumber),
+      vatNumber: textOrNull(company.vatNumber),
     },
     modules: modules.map(module => {
       const item = asObject(module);
-      return { moduleNumber: scalar(item.moduleNumber), name: scalar(item.name) };
+      return { moduleNumber: integerOrNull(item.moduleNumber), name: textOrNull(item.name) };
     }),
     settings: {
-      baseCurrency: scalar(settings.baseCurrency),
-      internationalLedger: scalar(settings.internationalLedger),
+      baseCurrency: textOrNull(settings.baseCurrency),
+      internationalLedger: typeof settings.internationalLedger === 'boolean' ? settings.internationalLedger : null,
     },
   };
 }
 
-function asObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+/** A text field in company_context's form: a string as it is, a number written as text (a zip code), else null. */
+function textOrNull(value: unknown): string | null {
+  if (typeof value === 'string') return value;
+  return typeof value === 'number' && Number.isFinite(value) ? String(value) : null;
 }
 
-function scalar(value: unknown): string | number | boolean | null {
-  return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? value : null;
+/** A number field in company_context's form: a whole number, else null. */
+function integerOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : null;
+}
+
+function asObject(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
 /** A short answer text for a read result: what was read and how many records, never the data itself. */
