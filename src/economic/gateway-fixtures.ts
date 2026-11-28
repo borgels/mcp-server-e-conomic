@@ -191,6 +191,7 @@ export function economicGatewayContractFixture(
           accountingYear: typeof input.accountingYear === 'string' ? input.accountingYear : '2026',
           fromDate: '2026-01-01',
           toDate: '2026-12-31',
+          currency: 'base currency of the agreement',
           figures: {
             turnover: 12000,
             grossProfit: 7600,

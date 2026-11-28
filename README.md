@@ -356,6 +356,13 @@ The gateway exports:
 
 - `economicGatewayTools`: stable unprefixed tool definitions with name, title,
   description, risk level, default enablement, and JSON input schema.
+  `check_connection`, `company_context` and `key_figures`, whose answer the
+  server composes itself, also have `outputSchema`: the fixed form of their
+  `structuredContent` (JSON Schema with an object root; amounts as numbers in
+  the base currency rounded to two decimals, dates as ISO 8601, a value
+  e-conomic did not give as `null`). A host can list the form and check each
+  answer against it. The tools that pass e-conomic's records on as they are
+  have none.
 - `economicToolCatalog`: the same tools as a frozen catalog
   (`GatewayToolCatalogEntry[]`), generated from the tool table. Each entry has
   `upstream`: every e-conomic request the tool may make, as
@@ -363,6 +370,7 @@ The gateway exports:
   base URL, or to the OpenAPI base URL including the service path). For a
   narrow read tool, `upstream` is exactly what its enforced target list allows,
   and a test checks that every request any tool makes is declared there.
+  Entries carry `outputSchema` where the tool definition does.
   e-conomic additions: `broad` (true only for `get_entity`), `defaultRead` and
   `module` (the add-on module a tool belongs to: `project`, `dimension` or
   `subscription`).
