@@ -1,7 +1,7 @@
 // Answers in a fixed form (outputSchema): the tools whose answer the server composes itself (check_connection,
 // company_context, key_figures) declare the form, and every answer they give fits it, live and in contract mode.
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createEconomicGateway, economicGatewayTools, economicToolCatalog, type GatewayJsonObject } from '../src/gateway.js';
 
 const context = { credentials: { agreementGrantToken: 'grant-token-for-tests' } };
@@ -33,6 +33,15 @@ const total = (account: number, amount: number, from: string, to: string) => ({
   toDate: to,
 });
 
+/** Twelve monthly periods of a calendar accounting year. */
+function monthsOf(year: number) {
+  return Array.from({ length: 12 }, (_, index) => ({
+    periodNumber: index + 1,
+    fromDate: new Date(Date.UTC(year, index, 1)).toISOString().slice(0, 10),
+    toDate: new Date(Date.UTC(year, index + 1, 0)).toISOString().slice(0, 10),
+  }));
+}
+
 /** An e-conomic that answers /self and everything key_figures reads. */
 function fakeEconomic() {
   return createEconomicGateway({
@@ -51,7 +60,9 @@ function fakeEconomic() {
       }
       if (path === '/accounting-years/2026/totals') return Response.json({ collection: [total(1010, -12000.456, '2026-01-01', '2026-12-31')] });
       if (path === '/accounting-years/2025/totals') return Response.json({ collection: [total(1010, -8000, '2025-01-01', '2025-12-31')] });
-      if (/\/periods\/3\/totals$/.test(path)) return Response.json({ collection: [] });
+      if (/\/periods\/\d+\/totals$/.test(path)) return Response.json({ collection: [] });
+      const periods = /^\/accounting-years\/(\d{4})\/periods$/.exec(path);
+      if (periods) return Response.json({ collection: monthsOf(Number(periods[1])) });
       if (path.endsWith('/Accounts')) return Response.json({ items: [{ number: 1010, keyFigureCodeNumber: 1 }, { number: 5820, keyFigureCodeNumber: 14 }], cursor: null });
       if (path.endsWith('/KeyFigureCodes')) return Response.json({ items: [{ number: 1, isBalance: false }, { number: 14, isBalance: true }] });
       if (path === '/accounts') return Response.json({ collection: [{ accountNumber: 5820, balance: 5935.5 }] });
@@ -90,9 +101,19 @@ describe('live answers', () => {
     expect(JSON.stringify(company.structuredContent)).not.toContain('bankAccountNumber');
   });
 
-  it('fit for key_figures: the year, a period, and without the year before, with missing invoice totals as null', async () => {
+  it('fit for key_figures: the default, the year, a period, dates, and with no comparison, with missing invoice totals as null', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-11-30T12:00:00Z'));
     const gateway = fakeEconomic();
-    const inputs: GatewayJsonObject[] = [{ accountingYear: '2026' }, { accountingYear: '2026', period: 3 }, { accountingYear: '2026', compare: false }];
+    const inputs: GatewayJsonObject[] = [
+      {},
+      { accountingYear: '2026' },
+      { accountingYear: '2026', period: 3 },
+      { accountingYear: '2026', compare: false },
+      { accountingYear: '2025' },
+      { fromDate: '2025-11-01', toDate: '2026-01-31' },
+      { fromDate: '2025-01-01', toDate: '2026-10-31' },
+    ];
     for (const input of inputs) {
       const result = await gateway.callTool('key_figures', input, context);
       expect(result.isError, result.content[0]?.text).toBeUndefined();
@@ -101,16 +122,28 @@ describe('live answers', () => {
     }
     const year = await gateway.callTool('key_figures', { accountingYear: '2026' }, context);
     expect(year.structuredContent).toMatchObject({ figures: { turnover: 12000.46 }, invoicesNow: { unpaidGross: null, unpaidCount: null } });
+    vi.useRealTimers();
   });
 
   it('do not fit when the form is broken: the check catches an amount written as text', () => {
-    expect(fits('key_figures', {
-      accountingYear: '2026',
-      currency: 'base currency of the agreement',
-      figures: { turnover: '12000.00', grossProfit: 0, contributionMargin: 0, resultBeforeDepreciation: 0, operatingResult: 0, resultBeforeTax: 0, result: 0 },
+    const zero = { turnover: 0, grossProfit: 0, contributionMargin: 0, resultBeforeDepreciation: 0, operatingResult: 0, resultBeforeTax: 0, result: 0 };
+    const answer = {
+      period: { fromDate: '2026-01-01', toDate: '2026-10-31', periods: 10, includesUnfinishedPeriod: false },
+      accountingYears: [{ year: '2026', fromDate: '2026-01-01', toDate: '2026-12-31', periods: 12, closed: false }],
+      currency: 'DKK',
+      figures: zero,
+      comparison: null,
+      noComparison: 'beforeFirstAccountingYear',
+      firstAccountingYearFromDate: '2026-01-01',
       balancesNow: { cash: 0, receivables: 0, supplierDebt: 0, vatOwed: 0 },
       invoicesNow: { unpaidGross: null, unpaidCount: null, overdueGross: null, overdueCount: null },
-    }).valid).toBe(false);
+    };
+    expect(fits('key_figures', answer).valid).toBe(true);
+    expect(fits('key_figures', { ...answer, figures: { ...zero, turnover: '12000.00' } }).valid).toBe(false);
+    // The answer before 0.28.0 no longer fits: previousYear and accountingYear at the root are gone.
+    expect(fits('key_figures', { ...answer, previousYear: { accountingYear: '2025', figures: zero } }).valid).toBe(false);
+    expect(fits('key_figures', { ...answer, noComparison: 'notComparable' }).valid).toBe(false);
+    expect(fits('key_figures', { ...answer, comparison: undefined }).valid).toBe(false);
   });
 });
 

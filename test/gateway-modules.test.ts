@@ -548,7 +548,7 @@ describe('the catalog', () => {
     for (const tool of economicToolCatalog) {
       const expected =
         tool.module !== undefined ||
-        ['search_entities', 'get_entity', 'check_connection', 'company_context', 'upsert_employee'].includes(tool.name);
+        ['search_entities', 'get_entity', 'check_connection', 'company_context', 'upsert_employee', 'key_figures'].includes(tool.name);
       expect(self(tool.name), tool.name).toHaveLength(expected ? 1 : 0);
     }
   });

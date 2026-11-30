@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.28.0
+
+`key_figures` compares with the same dates twelve months earlier, from
+e-conomic's own accounting years and periods (#110). **Breaking** for
+embedders that read its answer: the form changes, and `previousYear` is gone.
+
+- The comparison was wrong in three ways. Without `period`, the year so far
+  was compared with the whole year before; with `period`, with the same period
+  number in the year before, which is another month when the years do not
+  begin in the same month or are not equally long (a first year of 18
+  months); and a year of 18 or 6 months was compared with one of 12 without
+  saying so. Now "the year before" is the same dates twelve months earlier
+  (the last day of a month becomes the last day of the same month: 2028-02-29
+  becomes 2027-02-28, 2029-02-28 becomes 2028-02-29), read from whichever
+  accounting years and periods hold them. The periods' dates are read from
+  e-conomic (`GET /accounting-years/{year}/periods`), never assumed to be
+  calendar months.
+- New input `fromDate` and `toDate`: the first day and the last day of an
+  accounting period. The span may cross a change of accounting year, at most
+  24 periods. `accountingYear` and `period` work as before but cannot be given
+  with dates; a `period` is turned into its dates, and its comparison follows
+  the dates. Without input: from the first day of the accounting year that
+  holds the latest finished period to that period's last day (before: the
+  whole year that holds today). A year created ahead of time is not used.
+- When the comparison cannot be made cleanly, it is not made: `comparison` is
+  `null` and `noComparison` gives the reason (`notAskedFor`,
+  `beforeFirstAccountingYear`, `longerThanTwelveMonths`,
+  `periodsDoNotMatch`). A date that is not a period boundary, dates in the
+  wrong order, dates with `accountingYear`, more than 24 periods, dates outside
+  every year, or an unknown year or period are refused in one sentence, the
+  boundary refusal naming the nearest valid dates.
+- The answer: `period` (`fromDate`, `toDate`, `periods`,
+  `includesUnfinishedPeriod`), `accountingYears` (each year the span touches
+  with its dates, number of periods and `closed`), `currency`, `figures`,
+  `comparison` (`period`, `accountingYears`, `figures`, `changePercent`),
+  `noComparison`, `firstAccountingYearFromDate`, `balancesNow` and
+  `invoicesNow`. `accountingYear`, `period`, `fromDate`, `toDate` and
+  `previousYear` at the root are gone. `figures`, `balancesNow` and
+  `invoicesNow` are unchanged. `changePercent` has one decimal, and is `null`
+  when the earlier figure is zero or negative, and for every figure while a
+  period in the span has not ended. A period without entries gives zero with
+  its dates (before: no dates).
+- `currency` is the ISO 4217 code of the base currency from `/self`, or
+  `null` (before: the text `base currency of the agreement`).
+- Totals are read per year when a whole year lies in the span, else per
+  period, at most four requests at a time. A comparison is only made for a
+  span of at most twelve months, so with monthly periods, as e-conomic makes
+  them, it is at worst 24 period totals besides the fixed reads (and never
+  more than 24 for the span and 24 for the comparison). Nothing is kept
+  between calls.
+- `upstream` of `key_figures` adds `GET /accounting-years/{number}/periods`
+  and `GET /self`; the periods endpoint is in the service catalog. The
+  contract fixture has the new form.
+
 ## 0.27.0
 
 Answers in a fixed form in the embedded gateway. Additive for embedders.
