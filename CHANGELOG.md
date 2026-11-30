@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.28.2
+
+- CI and publish workflows check out the code with `persist-credentials: false`,
+  so the GitHub token is not left in the checkout. No change to the server itself.
+
 ## 0.28.1
 
 Follow-up to the review of 0.28.0 (#112). No change to the answer's form.
