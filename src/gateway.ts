@@ -1148,7 +1148,7 @@ const keyFiguresInput = {
       type: 'string',
       pattern: String.raw`^\d{4}-\d{2}-\d{2}$`,
       description:
-        'Last day (YYYY-MM-DD); must be the last day of an accounting period in e-conomic. Default: the last day of the latest finished period. The span may cross a change of accounting year, at most 24 periods.',
+        'Last day (YYYY-MM-DD); must be the last day of an accounting period in e-conomic. Default: the last day of the latest finished period; when only fromDate is given and it lies after the latest finished period, the last day of fromDate\'s own period, so the answer is that one unfinished period. The span may cross a change of accounting year, at most 24 periods.',
     },
     accountingYear: {
       type: 'string',
@@ -3762,6 +3762,19 @@ async function planSpan(
     parts.push({ year, periods, inside });
   }
   if (count === 0) return { ok: false, reason: `There is no whole accounting period from ${fromDate} to ${toDate} in e-conomic.` };
+  // The periods inside must cover the span exactly: each one begins the day after the one before ends, within a year
+  // and across a change of year. e-conomic gives whole lists, so this is a defence in depth against a gap or overlap.
+  const chain = parts.flatMap(part => part.inside);
+  let expected = fromDate;
+  for (const period of chain) {
+    if (period.fromDate !== expected) {
+      return { ok: false, reason: `The accounting periods from ${fromDate} to ${toDate} in e-conomic do not follow each other without a gap.` };
+    }
+    expected = addDays(period.toDate, 1);
+  }
+  if (chain.at(-1)!.toDate !== toDate) {
+    return { ok: false, reason: `The accounting periods from ${fromDate} to ${toDate} in e-conomic do not follow each other without a gap.` };
+  }
   return { ok: true, parts, periods: count };
 }
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.28.1
+
+Follow-up to the review of 0.28.0 (#112). No change to the answer's form.
+
+- `key_figures` checks that the periods of a span follow each other without a
+  gap or overlap, within an accounting year and across a change of year, not
+  only that the first and last dates are period boundaries. A span with a gap
+  is refused in one sentence; when the earlier dates have one, there is no
+  comparison and `noComparison` is `periodsDoNotMatch`. e-conomic gives whole
+  period lists, so this is a defence in depth.
+- The description of `toDate` says what happens when only `fromDate` is given:
+  the span ends with the latest finished period, or, when `fromDate` lies after
+  it, with `fromDate`'s own period.
+- Tests: the Danish date in summer time and on the nights the clock changes.
+
 ## 0.28.0
 
 `key_figures` compares with the same dates twelve months earlier, from

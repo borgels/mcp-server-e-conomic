@@ -436,6 +436,18 @@ describe('key_figures: the span and the same dates a year earlier (#110)', () =>
     expect(paths.some(path => path.startsWith('/accounting-years/2025/') && path.endsWith('/totals'))).toBe(false);
   });
 
+  it('earlier periods with a gap between them: no comparison, and none of their totals read', async () => {
+    today('2026-11-30');
+    // February is missing from the earlier year's periods: January ends 31 January, the next begins 1 March.
+    const withGap = monthly('2025-01-01', '2025-12-31').filter(([fromDate]) => fromDate !== '2025-02-01');
+    const years: YearDef[] = [{ year: '2025', fromDate: '2025-01-01', toDate: '2025-12-31', closed: true, periods: withGap }, ...calendarYears(2026)];
+    const { gateway, paths } = fakeEconomic({ years });
+    const result = await gateway.callTool('key_figures', { fromDate: '2026-01-01', toDate: '2026-03-31' }, context);
+    expect(result.isError, result.content[0]?.text).toBeUndefined();
+    expect(answer(result)).toMatchObject({ comparison: null, noComparison: 'periodsDoNotMatch', figures: turnover(3000) });
+    expect(paths.some(path => path.startsWith('/accounting-years/2025/') && path.endsWith('/totals'))).toBe(false);
+  });
+
   it('compare: false: no request for an earlier year, and noComparison says it was not asked for', async () => {
     today('2026-11-30');
     const { gateway, paths } = fakeEconomic({ years: calendarYears(2025, 2026) });
@@ -490,6 +502,27 @@ describe('key_figures: refusals in one sentence, with no figure (#110)', () => {
     ] as GatewayJsonObject[]) {
       expect(resolveEconomicReadTarget('key_figures', input).ok, JSON.stringify(input)).toBe(false);
     }
+  });
+
+  it('refuses a span whose periods do not follow each other, within a year or across a change of year', async () => {
+    today('2026-11-30');
+    const gapText = (fromDate: string, toDate: string) =>
+      `The accounting periods from ${fromDate} to ${toDate} in e-conomic do not follow each other without a gap.`;
+    // Within a year: 2026 has no period for February.
+    const withinYear = fakeEconomic({
+      years: [{ year: '2026', fromDate: '2026-01-01', toDate: '2026-12-31', periods: monthly('2026-01-01', '2026-12-31').filter(([fromDate]) => fromDate !== '2026-02-01') }],
+    });
+    const within = await withinYear.gateway.callTool('key_figures', { fromDate: '2026-01-01', toDate: '2026-03-31', compare: false }, context);
+    expect(within).toMatchObject({ isError: true, content: [{ type: 'text', text: gapText('2026-01-01', '2026-03-31') }] });
+    expect(within.structuredContent).toBeUndefined();
+    expect(totalsRead(withinYear.paths)).toEqual([]);
+    // Across a change of year: the 2025 periods end on 30 November, a month before the year does.
+    const acrossYears = fakeEconomic({
+      years: [{ year: '2025', fromDate: '2025-01-01', toDate: '2025-12-31', closed: true, periods: monthly('2025-01-01', '2025-11-30') }, ...calendarYears(2026)],
+    });
+    const across = await acrossYears.gateway.callTool('key_figures', { fromDate: '2025-11-01', toDate: '2026-01-31', compare: false }, context);
+    expect(across).toMatchObject({ isError: true, content: [{ type: 'text', text: gapText('2025-11-01', '2026-01-31') }] });
+    expect(totalsRead(acrossYears.paths)).toEqual([]);
   });
 
   it('refuses when e-conomic gives a year no periods', async () => {
@@ -704,5 +737,18 @@ describe('dates for key_figures', () => {
     expect(isIsoDate('2028-02-29')).toBe(true);
     // Late on 30 November in UTC is already 1 December in Denmark.
     expect(todayInDenmark(new Date('2026-11-30T23:30:00Z'))).toBe('2026-12-01');
+  });
+
+  it('gives the Danish date in summer time, two hours ahead of UTC, and around the changes of clock', () => {
+    // Summer time: 22:30 UTC on 30 June is 00:30 on 1 July in Denmark; 21:59 UTC is still 30 June.
+    expect(todayInDenmark(new Date('2026-06-30T22:30:00Z'))).toBe('2026-07-01');
+    expect(todayInDenmark(new Date('2026-06-30T21:59:00Z'))).toBe('2026-06-30');
+    // The night summer time begins (29 March 2026) and ends (25 October 2026).
+    expect(todayInDenmark(new Date('2026-03-28T23:30:00Z'))).toBe('2026-03-29');
+    expect(todayInDenmark(new Date('2026-03-29T21:59:00Z'))).toBe('2026-03-29');
+    expect(todayInDenmark(new Date('2026-03-29T22:00:00Z'))).toBe('2026-03-30');
+    expect(todayInDenmark(new Date('2026-10-24T22:00:00Z'))).toBe('2026-10-25');
+    expect(todayInDenmark(new Date('2026-10-25T22:59:00Z'))).toBe('2026-10-25');
+    expect(todayInDenmark(new Date('2026-10-25T23:00:00Z'))).toBe('2026-10-26');
   });
 });
