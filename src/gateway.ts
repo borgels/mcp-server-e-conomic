@@ -22,6 +22,7 @@ import {
 } from './economic/bookings.js';
 import { BANK_FIELDS_REFUSED, bankFieldPaths, changedBankFields } from './economic/bank-fields.js';
 import { fenceRule } from './economic/fence.js';
+import { addDays, isIsoDate, sameDateYearBefore, todayInDenmark } from './economic/fiscal-dates.js';
 import {
   EconomicHttpError,
   SecretRedactor,
@@ -427,16 +428,89 @@ const resultFiguresOutput = {
   additionalProperties: false,
 } satisfies GatewayJsonObject;
 
+/** The span of whole accounting periods the figures cover. */
+function keyFiguresPeriodOutput(withUnfinished: boolean): GatewayJsonObject {
+  return {
+    type: 'object',
+    properties: {
+      fromDate: { type: 'string', pattern: OUTPUT_DATE },
+      toDate: { type: 'string', pattern: OUTPUT_DATE },
+      periods: { type: 'integer', minimum: 1, description: 'Number of accounting periods covered.' },
+      ...(withUnfinished
+        ? {
+          includesUnfinishedPeriod: {
+            type: 'boolean',
+            description: 'True when a period that has not ended yet is included: its figures are what is booked so far.',
+          },
+        }
+        : {}),
+    },
+    required: ['fromDate', 'toDate', 'periods', ...(withUnfinished ? ['includesUnfinishedPeriod'] : [])],
+    additionalProperties: false,
+  } satisfies GatewayJsonObject;
+}
+
+const keyFiguresYearsOutput = {
+  type: 'array',
+  minItems: 1,
+  description: 'The accounting years the period touches, as e-conomic defines them.',
+  items: {
+    type: 'object',
+    properties: {
+      year: { type: 'string', description: '2026 or 2025/2026.' },
+      fromDate: { type: 'string', pattern: OUTPUT_DATE },
+      toDate: { type: 'string', pattern: OUTPUT_DATE },
+      periods: { type: 'integer', minimum: 1, description: '12 for an ordinary year; up to 18 for a long one.' },
+      closed: { type: 'boolean' },
+    },
+    required: ['year', 'fromDate', 'toDate', 'periods', 'closed'],
+    additionalProperties: false,
+  },
+} satisfies GatewayJsonObject;
+
+const changePercent = { type: ['number', 'null'] } satisfies GatewayJsonObject;
+
 const keyFiguresOutput = {
   type: 'object',
   properties: {
     mode: { type: 'string', const: 'contract', description: 'Only in contract mode: the answer is a fixture.' },
-    accountingYear: { type: 'string', description: 'The accounting year as e-conomic names it (2026 or 2025/2026).' },
-    period: { type: 'integer', minimum: 1, maximum: 99 },
-    fromDate: { type: 'string', pattern: OUTPUT_DATE },
-    toDate: { type: 'string', pattern: OUTPUT_DATE },
-    currency: { type: 'string' },
+    period: keyFiguresPeriodOutput(true),
+    accountingYears: keyFiguresYearsOutput,
+    currency: { ...nullableString, description: 'ISO 4217 code of the base currency (GET /self, settings.baseCurrency).' },
     figures: resultFiguresOutput,
+    comparison: {
+      type: ['object', 'null'],
+      description: 'The same figures for the same dates twelve months earlier, or null (noComparison says why).',
+      properties: {
+        period: keyFiguresPeriodOutput(false),
+        accountingYears: keyFiguresYearsOutput,
+        figures: resultFiguresOutput,
+        changePercent: {
+          type: 'object',
+          description:
+            'Change per figure in percent, one decimal. Null when the earlier figure is zero or negative, and null for every figure when period.includesUnfinishedPeriod is true.',
+          properties: {
+            turnover: changePercent,
+            grossProfit: changePercent,
+            contributionMargin: changePercent,
+            resultBeforeDepreciation: changePercent,
+            operatingResult: changePercent,
+            resultBeforeTax: changePercent,
+            result: changePercent,
+          },
+          required: ['turnover', 'grossProfit', 'contributionMargin', 'resultBeforeDepreciation', 'operatingResult', 'resultBeforeTax', 'result'],
+          additionalProperties: false,
+        },
+      },
+      required: ['period', 'accountingYears', 'figures', 'changePercent'],
+      additionalProperties: false,
+    },
+    noComparison: {
+      type: ['string', 'null'],
+      enum: [null, 'notAskedFor', 'beforeFirstAccountingYear', 'longerThanTwelveMonths', 'periodsDoNotMatch'],
+      description: 'Why there is no comparison, or null when there is one.',
+    },
+    firstAccountingYearFromDate: { type: 'string', pattern: OUTPUT_DATE, description: 'The first day e-conomic has figures for.' },
     balancesNow: {
       type: 'object',
       properties: { cash: amount, receivables: amount, supplierDebt: amount, vatOwed: amount },
@@ -454,20 +528,8 @@ const keyFiguresOutput = {
       required: ['unpaidGross', 'unpaidCount', 'overdueGross', 'overdueCount'],
       additionalProperties: false,
     },
-    previousYear: {
-      type: 'object',
-      properties: {
-        accountingYear: { type: 'string' },
-        period: { type: 'integer', minimum: 1, maximum: 99 },
-        fromDate: { type: 'string', pattern: OUTPUT_DATE },
-        toDate: { type: 'string', pattern: OUTPUT_DATE },
-        figures: resultFiguresOutput,
-      },
-      required: ['accountingYear', 'figures'],
-      additionalProperties: false,
-    },
   },
-  required: ['accountingYear', 'currency', 'figures', 'balancesNow', 'invoicesNow'],
+  required: ['period', 'accountingYears', 'currency', 'figures', 'comparison', 'noComparison', 'firstAccountingYearFromDate', 'balancesNow', 'invoicesNow'],
   additionalProperties: false,
 } satisfies GatewayJsonObject;
 
@@ -1076,12 +1138,30 @@ const attachVoucherFileInput = {
 const keyFiguresInput = {
   type: 'object',
   properties: {
+    fromDate: {
+      type: 'string',
+      pattern: String.raw`^\d{4}-\d{2}-\d{2}$`,
+      description:
+        'First day (YYYY-MM-DD); must be the first day of an accounting period in e-conomic. Default: the first day of the accounting year that holds toDate.',
+    },
+    toDate: {
+      type: 'string',
+      pattern: String.raw`^\d{4}-\d{2}-\d{2}$`,
+      description:
+        'Last day (YYYY-MM-DD); must be the last day of an accounting period in e-conomic. Default: the last day of the latest finished period. The span may cross a change of accounting year, at most 24 periods.',
+    },
     accountingYear: {
       type: 'string',
-      description: 'The accounting year as e-conomic names it, e.g. 2026 or 2025/2026. Default: the year that holds today, else the latest.',
+      description: 'A whole accounting year as e-conomic names it, e.g. 2026 or 2025/2026. Not together with fromDate or toDate.',
     },
-    period: { type: 'integer', minimum: 1, maximum: 99, description: 'A period number within the year (e.g. a month). Default: the whole year.' },
-    compare: { type: 'boolean', description: 'Also give the same figures for the year before (default true).' },
+    period: {
+      type: 'integer',
+      minimum: 1,
+      maximum: 99,
+      description:
+        'One period number within accountingYear (default: the year of the latest finished period). It is turned into its dates, and the comparison follows the dates, not the number.',
+    },
+    compare: { type: 'boolean', description: 'Also give the figures for the same dates twelve months earlier (default true).' },
   },
   additionalProperties: false,
 } satisfies GatewayJsonObject;
@@ -1646,7 +1726,7 @@ const TOOL_SPECS: ToolSpec[] = [
     name: 'key_figures',
     title: 'Get e-conomic key figures',
     description:
-      'Key figures for an accounting year (default: the year that holds today) or one of its periods, with the same figures for the year before: turnover, gross profit, result before depreciation, operating result, result before tax and result, from the totals per key figure code; cash, receivables, supplier debt and VAT owed from the current balances; unpaid and overdue invoices. Only sums: no account, entry, customer or supplier.',
+      'Key figures for whole accounting periods as e-conomic defines them (default: from the first day of the accounting year to the end of the latest finished period), compared with the same dates twelve months earlier: turnover, gross profit, contribution margin, result before depreciation, operating result, result before tax and result, from the totals per key figure code; cash, receivables, supplier debt and VAT owed from the current balances; unpaid and overdue invoices. fromDate and toDate must lie on e-conomic\'s period boundaries (first and last day of a period); accounting years need not be calendar years or twelve months long. "The year before" is the same dates twelve months earlier, read from whichever accounting years and periods hold them; when that cannot be done cleanly, comparison is null and noComparison says why. Only booked entries count: draft entries in a journal do not. Only sums: no account, entry, customer or supplier.',
     riskLevel: 'read',
     enabledByDefault: true,
     inputSchema: keyFiguresInput,
@@ -1656,6 +1736,7 @@ const TOOL_SPECS: ToolSpec[] = [
     booking: false,
     upstream: [
       operation('read', 'GET', 'rest', 'accounting-years', '/accounting-years'),
+      operation('read', 'GET', 'rest', 'accounting-years', '/accounting-years/{number}/periods'),
       operation('read', 'GET', 'rest', 'accounting-years', '/accounting-years/{number}/totals'),
       operation('read', 'GET', 'rest', 'accounting-years', '/accounting-years/{number}/periods/{period}/totals'),
       operation('read', 'GET', 'accounts', 'Accounts', '/Accounts'),
@@ -1663,6 +1744,7 @@ const TOOL_SPECS: ToolSpec[] = [
       operation('read', 'GET', 'rest', 'accounts', '/accounts'),
       operation('read', 'GET', 'rest', 'vat-accounts', '/vat-accounts'),
       operation('read', 'GET', 'rest', 'invoices', '/invoices/totals'),
+      operation('read', 'GET', 'rest', 'self', '/self'),
     ],
   },
   narrowReadTool(
@@ -3406,8 +3488,16 @@ async function upgradeSalesDocument(
   );
 }
 
+interface KeyFiguresArgs {
+  fromDate?: string;
+  toDate?: string;
+  year?: string;
+  period?: number;
+  compare: boolean;
+}
+
 /** The checked input of key_figures. */
-function keyFiguresArgs(input: GatewayJsonObject): { year?: string; period?: number; compare: boolean } | { error: string } {
+function keyFiguresArgs(input: GatewayJsonObject): KeyFiguresArgs | { error: string } {
   const year = input.accountingYear;
   if (year !== undefined && (typeof year !== 'string' || !/^\d{4}(\/\d{4})?$/.test(year.trim()))) {
     return { error: 'accountingYear must be written as e-conomic names it, e.g. 2026 or 2025/2026.' };
@@ -3417,20 +3507,48 @@ function keyFiguresArgs(input: GatewayJsonObject): { year?: string; period?: num
     return { error: 'period must be a whole number 1-99.' };
   }
   if (input.compare !== undefined && typeof input.compare !== 'boolean') return { error: 'compare must be true or false.' };
+  for (const name of ['fromDate', 'toDate'] as const) {
+    if (input[name] !== undefined && !isIsoDate(input[name])) return { error: `${name} must be a date written as YYYY-MM-DD.` };
+  }
+  const fromDate = input.fromDate as string | undefined;
+  const toDate = input.toDate as string | undefined;
+  const dated = fromDate !== undefined || toDate !== undefined;
+  if (dated && year !== undefined) return { error: 'accountingYear cannot be given together with fromDate or toDate.' };
+  if (dated && period !== undefined) return { error: 'period cannot be given together with fromDate or toDate.' };
+  if (fromDate !== undefined && toDate !== undefined && fromDate > toDate) return { error: `fromDate ${fromDate} is after toDate ${toDate}.` };
   return {
+    ...(fromDate !== undefined ? { fromDate } : {}),
+    ...(toDate !== undefined ? { toDate } : {}),
     ...(typeof year === 'string' ? { year: year.trim() } : {}),
     ...(typeof period === 'number' ? { period } : {}),
     compare: input.compare !== false,
   };
 }
 
-interface YearRef {
+/** An accounting year as e-conomic defines it. */
+interface FiscalYear {
   year: string;
   /** The year's id in REST paths, from its self URL (2026, or 2025_6_2026 for a split year). */
   id: string;
   fromDate: string;
   toDate: string;
+  closed: boolean;
 }
+
+/** A period of an accounting year, with the dates e-conomic gives it (never assumed to be a calendar month). */
+interface FiscalPeriod {
+  number: number;
+  fromDate: string;
+  toDate: string;
+}
+
+/** A refusal of key_figures in one sentence, given instead of any figure. */
+class KeyFiguresRefusal extends Error {}
+
+/** The longest span key_figures sums, in accounting periods. */
+const KEY_FIGURE_MAX_PERIODS = 24;
+/** At most this many requests for totals at a time. */
+const KEY_FIGURE_PARALLEL = 4;
 
 const KEY_FIGURE_PAGES = 50;
 
@@ -3510,58 +3628,332 @@ function resultFigures(sums: Map<number, number>): GatewayJsonObject {
   };
 }
 
-/** The totals per account of a year or one of its periods, as [accountNumber, amount]. */
-async function totalsPerAccount(client: EconomicClient, year: YearRef, period: number | undefined): Promise<{
-  amounts: Array<[number, number]>;
-  fromDate?: string;
-  toDate?: string;
-}> {
-  const rows = period === undefined
-    ? await allRestItems(client, '/accounting-years/{number}/totals', { number: year.id })
-    : await allRestItems(client, '/accounting-years/{number}/periods/{period}/totals', { number: year.id, period });
-  const amounts: Array<[number, number]> = [];
-  for (const row of rows) {
-    const account = asObject(row.account).accountNumber;
-    const amount = row.totalInBaseCurrency;
-    if (typeof account === 'number' && typeof amount === 'number') amounts.push([account, amount]);
-  }
-  const first = rows[0];
-  return {
-    amounts,
-    ...(first && typeof first.fromDate === 'string' ? { fromDate: first.fromDate.slice(0, 10) } : {}),
-    ...(first && typeof first.toDate === 'string' ? { toDate: first.toDate.slice(0, 10) } : {}),
+/** The accounting years of the agreement as e-conomic defines them, sorted by their first day. */
+async function fiscalYears(client: EconomicClient): Promise<FiscalYear[]> {
+  return (await allRestItems(client, '/accounting-years')).flatMap(item => {
+    const self = typeof item.self === 'string' ? item.self : '';
+    let id = '';
+    try {
+      id = decodeURIComponent(self.split('/').filter(Boolean).pop() ?? '');
+    } catch {
+      return [];
+    }
+    const fromDate = typeof item.fromDate === 'string' ? item.fromDate.slice(0, 10) : '';
+    const toDate = typeof item.toDate === 'string' ? item.toDate.slice(0, 10) : '';
+    if (typeof item.year !== 'string' || !/^\d{4}(\/\d{4})?$/.test(item.year) || !/^[\w-]{1,40}$/.test(id)) return [];
+    if (!isIsoDate(fromDate) || !isIsoDate(toDate) || fromDate > toDate) return [];
+    return [{ year: item.year, id, fromDate, toDate, closed: item.closed === true }];
+  }).sort((a, b) => a.fromDate.localeCompare(b.fromDate));
+}
+
+/** The periods of an accounting year, read once per call (nothing is kept between calls). */
+function fiscalPeriodsReader(client: EconomicClient): (year: FiscalYear) => Promise<FiscalPeriod[]> {
+  const read = new Map<string, Promise<FiscalPeriod[]>>();
+  return year => {
+    let periods = read.get(year.id);
+    if (!periods) {
+      periods = allRestItems(client, '/accounting-years/{number}/periods', { number: year.id }).then(rows => {
+        const found = rows.flatMap(row => {
+          const fromDate = typeof row.fromDate === 'string' ? row.fromDate.slice(0, 10) : '';
+          const toDate = typeof row.toDate === 'string' ? row.toDate.slice(0, 10) : '';
+          const number = row.periodNumber;
+          if (typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1 || number > 99) return [];
+          if (!isIsoDate(fromDate) || !isIsoDate(toDate) || fromDate > toDate) return [];
+          return [{ number, fromDate, toDate }];
+        }).sort((a, b) => a.fromDate.localeCompare(b.fromDate));
+        if (found.length === 0) throw new KeyFiguresRefusal(`e-conomic has no periods for accounting year ${year.year}.`);
+        return found;
+      });
+      read.set(year.id, periods);
+    }
+    return periods;
   };
 }
 
-/** The dates the totals cover: their own, else the whole year's (only when the whole year was read), else none. */
-function periodDates(totals: { fromDate?: string; toDate?: string }, year: YearRef | undefined): GatewayJsonObject {
-  const fromDate = totals.fromDate ?? year?.fromDate;
-  const toDate = totals.toDate ?? year?.toDate;
-  return { ...(fromDate ? { fromDate } : {}), ...(toDate ? { toDate } : {}) };
+/** The accounting year that holds a date. */
+function yearHolding(years: FiscalYear[], date: string): FiscalYear | undefined {
+  return years.find(year => year.fromDate <= date && date <= year.toDate);
 }
 
 /**
- * key_figures: sums only. The amounts per account are read and summed per key
- * figure code here; no account, entry, customer or supplier is returned.
+ * The latest finished period (its last day is before today) and its year. Only a year that has begun can hold it, so
+ * a year created ahead of time is never used; when the latest year that has begun has no finished period yet (its
+ * first month, or the new year is not created), the year before it has, in its last period.
+ */
+async function latestFinishedPeriod(
+  years: FiscalYear[],
+  today: string,
+  periodsOf: (year: FiscalYear) => Promise<FiscalPeriod[]>,
+): Promise<{ year: FiscalYear; period: FiscalPeriod } | undefined> {
+  const begun = years.filter(year => year.fromDate < today);
+  for (const year of begun.slice(-2).reverse()) {
+    const period = (await periodsOf(year)).filter(candidate => candidate.toDate < today).at(-1);
+    if (period) return { year, period };
+  }
+  return undefined;
+}
+
+function outsideYears(name: string, date: string, years: FiscalYear[]): string {
+  return `${name} ${date} is outside the accounting years in e-conomic, which run from ${years[0]!.fromDate} to ${years.at(-1)!.toDate}.`;
+}
+
+function nearest(dates: Array<string | undefined>): string {
+  const found = [...new Set(dates.filter((date): date is string => date !== undefined))];
+  return found.length === 2 ? `the nearest are ${found[0]} and ${found[1]}` : `the nearest is ${found[0]}`;
+}
+
+/** The refusal of a fromDate that is not the first day of a period, naming the nearest that are. */
+function notFirstDay(date: string, periods: FiscalPeriod[], years: FiscalYear[]): string {
+  const holding = periods.find(period => period.fromDate <= date && date <= period.toDate);
+  if (!holding) return `fromDate ${date} is not the first day of an accounting period in e-conomic.`;
+  const next = addDays(holding.toDate, 1);
+  return `fromDate ${date} is not the first day of an accounting period; ${nearest([holding.fromDate, next <= years.at(-1)!.toDate ? next : undefined])}.`;
+}
+
+/** The refusal of a toDate that is not the last day of a period, naming the nearest that are. */
+function notLastDay(date: string, periods: FiscalPeriod[], years: FiscalYear[]): string {
+  const holding = periods.find(period => period.fromDate <= date && date <= period.toDate);
+  if (!holding) return `toDate ${date} is not the last day of an accounting period in e-conomic.`;
+  const before = addDays(holding.fromDate, -1);
+  return `toDate ${date} is not the last day of an accounting period; ${nearest([before >= years[0]!.fromDate ? before : undefined, holding.toDate])}.`;
+}
+
+/** The accounting years a span touches, and in each the periods that lie inside it. */
+interface SpanPart {
+  year: FiscalYear;
+  periods: FiscalPeriod[];
+  inside: FiscalPeriod[];
+}
+
+type SpanPlan = { ok: true; parts: SpanPart[]; periods: number } | { ok: false; reason: string };
+
+/**
+ * The whole periods from fromDate to toDate, from whichever accounting years hold them. fromDate must be the first
+ * day and toDate the last day of a period, the years must follow each other without a gap, and the span may be at
+ * most KEY_FIGURE_MAX_PERIODS periods.
+ */
+async function planSpan(
+  years: FiscalYear[],
+  fromDate: string,
+  toDate: string,
+  periodsOf: (year: FiscalYear) => Promise<FiscalPeriod[]>,
+): Promise<SpanPlan> {
+  if (!yearHolding(years, fromDate)) return { ok: false, reason: outsideYears('fromDate', fromDate, years) };
+  if (!yearHolding(years, toDate)) return { ok: false, reason: outsideYears('toDate', toDate, years) };
+  const touched = years.filter(year => year.fromDate <= toDate && year.toDate >= fromDate);
+  for (let index = 1; index < touched.length; index += 1) {
+    if (touched[index]!.fromDate !== addDays(touched[index - 1]!.toDate, 1)) {
+      return { ok: false, reason: `The accounting years ${touched[index - 1]!.year} and ${touched[index]!.year} in e-conomic do not follow each other.` };
+    }
+  }
+  const parts: SpanPart[] = [];
+  let count = 0;
+  for (const [index, year] of touched.entries()) {
+    const periods = await periodsOf(year);
+    if (index === 0 && !periods.some(period => period.fromDate === fromDate)) return { ok: false, reason: notFirstDay(fromDate, periods, years) };
+    if (index === touched.length - 1 && !periods.some(period => period.toDate === toDate)) {
+      return { ok: false, reason: notLastDay(toDate, periods, years) };
+    }
+    const inside = periods.filter(period => period.fromDate >= fromDate && period.toDate <= toDate);
+    count += inside.length;
+    if (count > KEY_FIGURE_MAX_PERIODS) {
+      return { ok: false, reason: `${fromDate} to ${toDate} is more than ${KEY_FIGURE_MAX_PERIODS} accounting periods, the most key_figures sums.` };
+    }
+    parts.push({ year, periods, inside });
+  }
+  if (count === 0) return { ok: false, reason: `There is no whole accounting period from ${fromDate} to ${toDate} in e-conomic.` };
+  return { ok: true, parts, periods: count };
+}
+
+/** The span the figures are for, from the input or the default. Refuses with one sentence. */
+async function keyFiguresSpan(
+  args: KeyFiguresArgs,
+  years: FiscalYear[],
+  today: string,
+  periodsOf: (year: FiscalYear) => Promise<FiscalPeriod[]>,
+): Promise<{ fromDate: string; toDate: string }> {
+  if (args.fromDate === undefined && args.toDate === undefined) {
+    if (args.year === undefined && args.period === undefined) {
+      // Default: from the first day of the year that holds the latest finished period to that period's last day. With
+      // no finished period yet (the agreement's first month), the first period of the year that has begun.
+      const latest = await latestFinishedPeriod(years, today, periodsOf);
+      if (latest) return { fromDate: (await periodsOf(latest.year))[0]!.fromDate, toDate: latest.period.toDate };
+      const first = (await periodsOf(yearHolding(years, today) ?? years[0]!))[0]!;
+      return { fromDate: first.fromDate, toDate: first.toDate };
+    }
+    const year = args.year !== undefined
+      ? years.find(candidate => candidate.year === args.year)
+      : (await latestFinishedPeriod(years, today, periodsOf))?.year ?? yearHolding(years, today) ?? years[0];
+    if (!year) throw new KeyFiguresRefusal(`There is no accounting year ${args.year} in e-conomic.`);
+    const periods = await periodsOf(year);
+    if (args.period === undefined) return { fromDate: periods[0]!.fromDate, toDate: periods.at(-1)!.toDate };
+    const period = periods.find(candidate => candidate.number === args.period);
+    if (!period) throw new KeyFiguresRefusal(`Accounting year ${year.year} has no period ${args.period}; it has ${periods.length}.`);
+    return { fromDate: period.fromDate, toDate: period.toDate };
+  }
+  if (args.fromDate === undefined) {
+    const toDate = args.toDate!;
+    const year = yearHolding(years, toDate);
+    if (!year) throw new KeyFiguresRefusal(outsideYears('toDate', toDate, years));
+    return { fromDate: (await periodsOf(year))[0]!.fromDate, toDate };
+  }
+  if (args.toDate === undefined) {
+    // To the end of the latest finished period; when fromDate is later than that, to the end of fromDate's own period.
+    const fromDate = args.fromDate;
+    const year = yearHolding(years, fromDate);
+    if (!year) throw new KeyFiguresRefusal(outsideYears('fromDate', fromDate, years));
+    const periods = await periodsOf(year);
+    const first = periods.find(period => period.fromDate === fromDate);
+    if (!first) throw new KeyFiguresRefusal(notFirstDay(fromDate, periods, years));
+    const latest = await latestFinishedPeriod(years, today, periodsOf);
+    return { fromDate, toDate: latest && latest.period.toDate >= fromDate ? latest.period.toDate : first.toDate };
+  }
+  return { fromDate: args.fromDate, toDate: args.toDate };
+}
+
+type NoComparison = 'notAskedFor' | 'beforeFirstAccountingYear' | 'longerThanTwelveMonths' | 'periodsDoNotMatch';
+
+/**
+ * The same dates twelve months earlier, or why the comparison cannot be made cleanly: the span is longer than twelve
+ * months (it would overlap itself), the earlier dates begin before the first accounting year, or they do not fall on
+ * the earlier years' period boundaries.
+ */
+async function comparisonPlan(
+  args: KeyFiguresArgs,
+  span: { fromDate: string; toDate: string },
+  years: FiscalYear[],
+  periodsOf: (year: FiscalYear) => Promise<FiscalPeriod[]>,
+): Promise<{ fromDate: string; toDate: string; plan: Extract<SpanPlan, { ok: true }> } | { reason: NoComparison }> {
+  if (!args.compare) return { reason: 'notAskedFor' };
+  const fromDate = sameDateYearBefore(span.fromDate);
+  const toDate = sameDateYearBefore(span.toDate);
+  if (toDate >= span.fromDate) return { reason: 'longerThanTwelveMonths' };
+  if (fromDate < years[0]!.fromDate) return { reason: 'beforeFirstAccountingYear' };
+  try {
+    const plan = await planSpan(years, fromDate, toDate, periodsOf);
+    return plan.ok ? { fromDate, toDate, plan } : { reason: 'periodsDoNotMatch' };
+  } catch (error) {
+    // An earlier year without periods cannot be compared with; any failure of e-conomic itself goes on as it is.
+    if (error instanceof KeyFiguresRefusal) return { reason: 'periodsDoNotMatch' };
+    throw error;
+  }
+}
+
+/** Runs the tasks at most `limit` at a time, in order, and stops taking new ones after a failure. */
+async function inBatches<T, R>(items: T[], limit: number, task: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array<R>(items.length);
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < items.length) {
+      const index = next;
+      next += 1;
+      try {
+        results[index] = await task(items[index]!);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
+/** The totals per account of a whole year or one of its periods. */
+async function totalsPerAccount(client: EconomicClient, year: FiscalYear, period: number | undefined): Promise<Map<number, number>> {
+  const rows = period === undefined
+    ? await allRestItems(client, '/accounting-years/{number}/totals', { number: year.id })
+    : await allRestItems(client, '/accounting-years/{number}/periods/{period}/totals', { number: year.id, period });
+  const amounts = new Map<number, number>();
+  for (const row of rows) {
+    const account = asObject(row.account).accountNumber;
+    const amount = row.totalInBaseCurrency;
+    if (typeof account === 'number' && typeof amount === 'number' && Number.isFinite(amount)) {
+      amounts.set(account, (amounts.get(account) ?? 0) + amount);
+    }
+  }
+  return amounts;
+}
+
+/** What to read for a span: a year's totals when the whole year lies inside it, else the totals of each period inside. */
+function totalsToRead(parts: SpanPart[]): Array<{ key: string; year: FiscalYear; period?: number }> {
+  return parts.flatMap(part => (part.inside.length === part.periods.length
+    ? [{ key: part.year.id, year: part.year }]
+    : part.inside.map(period => ({ key: `${part.year.id}#${period.number}`, year: part.year, period: period.number }))));
+}
+
+/** The totals per account of a span, summed from what was read. */
+function spanTotals(parts: SpanPart[], read: Map<string, Map<number, number>>): Map<number, number> {
+  const amounts = new Map<number, number>();
+  for (const { key } of totalsToRead(parts)) {
+    for (const [account, amount] of read.get(key) ?? []) amounts.set(account, (amounts.get(account) ?? 0) + amount);
+  }
+  return amounts;
+}
+
+function yearsOutput(parts: SpanPart[]): GatewayJsonObject[] {
+  return parts.map(({ year, periods }) => ({
+    year: year.year,
+    fromDate: year.fromDate,
+    toDate: year.toDate,
+    periods: periods.length,
+    closed: year.closed,
+  }));
+}
+
+function yearsLabel(parts: SpanPart[]): string {
+  const names = parts.map(part => part.year.year);
+  if (names.length === 1) return `accounting year ${names[0]}`;
+  return `accounting years ${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+}
+
+/**
+ * The change per figure in percent, one decimal. None when the earlier figure is zero or negative (a percentage of it
+ * would mislead), and none at all while a period in the span has not ended.
+ */
+function changePercentOf(figures: GatewayJsonObject, before: GatewayJsonObject, unfinished: boolean): GatewayJsonObject {
+  return Object.fromEntries(Object.entries(figures).map(([name, value]) => {
+    const earlier = before[name];
+    if (unfinished || typeof value !== 'number' || typeof earlier !== 'number' || earlier <= 0) return [name, null];
+    return [name, Math.round(((value - earlier) / earlier) * 1000) / 10];
+  }));
+}
+
+/**
+ * key_figures: sums only, for whole accounting periods, compared with the same dates twelve months earlier. The
+ * accounting years and their periods are read from e-conomic on every call; nothing is kept between calls. The
+ * amounts per account are summed per key figure code here; no account, entry, customer or supplier is returned.
  */
 async function keyFigures(client: EconomicClient, input: GatewayJsonObject): Promise<GatewayToolResult> {
   const args = keyFiguresArgs(input);
   if ('error' in args) return errorResult(args.error);
+  try {
+    return await keyFiguresFor(client, args);
+  } catch (error) {
+    if (error instanceof KeyFiguresRefusal) return errorResult(error.message);
+    throw error;
+  }
+}
 
-  const years: YearRef[] = (await allRestItems(client, '/accounting-years')).flatMap(item => {
-    const self = typeof item.self === 'string' ? item.self : '';
-    const id = decodeURIComponent(self.split('/').filter(Boolean).pop() ?? '');
-    return typeof item.year === 'string' && typeof item.fromDate === 'string' && typeof item.toDate === 'string' && id
-      ? [{ year: item.year, id, fromDate: item.fromDate.slice(0, 10), toDate: item.toDate.slice(0, 10) }]
-      : [];
-  }).sort((a, b) => a.fromDate.localeCompare(b.fromDate));
+async function keyFiguresFor(client: EconomicClient, args: KeyFiguresArgs): Promise<GatewayToolResult> {
+  const years = await fiscalYears(client);
   if (years.length === 0) return errorResult('e-conomic has no accounting years for this agreement.');
-  const today = new Date().toISOString().slice(0, 10);
-  const chosen = args.year !== undefined
-    ? years.find(year => year.year === args.year)
-    : years.find(year => year.fromDate <= today && today <= year.toDate) ?? years.at(-1);
-  if (!chosen) return errorResult(`There is no accounting year ${args.year} in e-conomic.`);
-  const previous = years[years.indexOf(chosen) - 1];
+  const today = todayInDenmark();
+  const periodsOf = fiscalPeriodsReader(client);
+
+  const span = await keyFiguresSpan(args, years, today, periodsOf);
+  const current = await planSpan(years, span.fromDate, span.toDate, periodsOf);
+  if (!current.ok) throw new KeyFiguresRefusal(current.reason);
+  const unfinished = span.toDate >= today;
+  const earlier = await comparisonPlan(args, span, years, periodsOf);
+
+  // Each total is read once, at most KEY_FIGURE_PARALLEL at a time.
+  const wanted = new Map<string, { key: string; year: FiscalYear; period?: number }>();
+  for (const item of [...totalsToRead(current.parts), ...('plan' in earlier ? totalsToRead(earlier.plan.parts) : [])]) wanted.set(item.key, item);
+  const reads = [...wanted.values()];
+  const amounts = await inBatches(reads, KEY_FIGURE_PARALLEL, item => totalsPerAccount(client, item.year, item.period));
+  const read = new Map(reads.map((item, index) => [item.key, amounts[index]!]));
 
   // Which key figure code each account counts under (accountsapi), and the codes' names.
   const codeOf = new Map<number, number>();
@@ -3573,8 +3965,7 @@ async function keyFigures(client: EconomicClient, input: GatewayJsonObject): Pro
   const codes = await allOpenApiItems(client, 'accounts', '/KeyFigureCodes');
   const balanceCodes = new Set(codes.filter(code => code.isBalance === true && typeof code.number === 'number').map(code => code.number as number));
 
-  const current = await totalsPerAccount(client, chosen, args.period);
-  const figures: GatewayJsonObject = resultFigures(sumByCode(codeOf, current.amounts));
+  const figures = resultFigures(sumByCode(codeOf, spanTotals(current.parts, read)));
 
   // Balances now (classic REST /accounts), summed per balance key figure code, and the VAT accounts.
   const balances = new Map<number, number>();
@@ -3595,13 +3986,29 @@ async function keyFigures(client: EconomicClient, input: GatewayJsonObject): Pro
   const overdue = asObject(unpaid.overdue);
   const money = (value: unknown) => (typeof value === 'number' ? round2(value) : null);
 
+  const baseCurrency = asObject(asObject(await client.rest('/self')).settings).baseCurrency;
+  const currency = typeof baseCurrency === 'string' && /^[A-Z]{3}$/.test(baseCurrency) ? baseCurrency : null;
+
+  let comparison: GatewayJsonObject | null = null;
+  if ('plan' in earlier) {
+    const before = resultFigures(sumByCode(codeOf, spanTotals(earlier.plan.parts, read)));
+    comparison = {
+      period: { fromDate: earlier.fromDate, toDate: earlier.toDate, periods: earlier.plan.periods },
+      accountingYears: yearsOutput(earlier.plan.parts),
+      figures: before,
+      changePercent: changePercentOf(figures, before, unfinished),
+    };
+  }
+  const noComparison = 'reason' in earlier ? earlier.reason : null;
+
   const result: GatewayJsonObject = {
-    accountingYear: chosen.year,
-    ...(args.period === undefined ? {} : { period: args.period }),
-    // A period with no totals has no dates in the answer; the year's dates would be wrong for it.
-    ...periodDates(current, args.period === undefined ? chosen : undefined),
-    currency: 'base currency of the agreement',
+    period: { fromDate: span.fromDate, toDate: span.toDate, periods: current.periods, includesUnfinishedPeriod: unfinished },
+    accountingYears: yearsOutput(current.parts),
+    currency,
     figures,
+    comparison,
+    noComparison,
+    firstAccountingYearFromDate: years[0]!.fromDate,
     balancesNow: {
       cash: round2(balanceSums.get(14) ?? 0),
       receivables: round2(balanceSums.get(12) ?? 0),
@@ -3615,18 +4022,21 @@ async function keyFigures(client: EconomicClient, input: GatewayJsonObject): Pro
       overdueCount: typeof overdue.invoiceCount === 'number' ? overdue.invoiceCount : null,
     },
   };
-  if (args.compare && previous) {
-    const before = await totalsPerAccount(client, previous, args.period);
-    result.previousYear = {
-      accountingYear: previous.year,
-      ...(args.period === undefined ? {} : { period: args.period }),
-      ...periodDates(before, args.period === undefined ? previous : undefined),
-      figures: resultFigures(sumByCode(codeOf, before.amounts)),
-    };
-  }
-  const span = args.period === undefined ? `accounting year ${chosen.year}` : `period ${args.period} of ${chosen.year}`;
-  return jsonResult(`key_figures: ${span}${result.previousYear ? ', with the year before' : ''}.`, result);
+
+  const head = `key_figures: ${span.fromDate} to ${span.toDate} (${yearsLabel(current.parts)})`;
+  const compared = 'plan' in earlier
+    ? `${head}, compared with ${earlier.fromDate} to ${earlier.toDate} (${yearsLabel(earlier.plan.parts)}).`
+    : `${head}. ${NO_COMPARISON_TEXT[earlier.reason](years[0]!.fromDate)}`;
+  const note = unfinished ? ' It includes a period that has not ended: its figures are what is booked so far, and no change in percent is given.' : '';
+  return jsonResult(`${compared}${note}`, result);
 }
+
+const NO_COMPARISON_TEXT: Record<NoComparison, (firstDay: string) => string> = {
+  notAskedFor: () => 'No comparison was asked for.',
+  beforeFirstAccountingYear: firstDay => `No comparison: the same dates a year earlier start before the first accounting year (${firstDay}).`,
+  longerThanTwelveMonths: () => 'No comparison: the span is longer than twelve months, so the same dates a year earlier would overlap it.',
+  periodsDoNotMatch: () => 'No comparison: the same dates a year earlier do not fall on the accounting periods of the earlier years.',
+};
 
 /** Strict base64: canonical (no whitespace, correct padding and padding bits), decoded. */
 function decodeBase64Strict(value: string): Uint8Array | undefined {

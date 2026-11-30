@@ -230,6 +230,17 @@ describe('declared upstream requests', () => {
         ],
       });
     }
+    const periods = /^\/accounting-years\/(\d{4})\/periods$/.exec(path);
+    if (request.method === 'GET' && periods) {
+      const year = Number(periods[1]);
+      return Response.json({
+        collection: Array.from({ length: 12 }, (_, index) => ({
+          periodNumber: index + 1,
+          fromDate: new Date(Date.UTC(year, index, 1)).toISOString().slice(0, 10),
+          toDate: new Date(Date.UTC(year, index + 1, 0)).toISOString().slice(0, 10),
+        })),
+      });
+    }
     if (request.method === 'GET' && path.endsWith('/draft-entries')) {
       return Response.json({
         items: [
@@ -339,7 +350,7 @@ describe('declared upstream requests', () => {
   function inputsFor(name: string): GatewayJsonObject[] {
     if (writeInputs[name]) return writeInputs[name]!;
     if (name === 'check_connection' || name === 'company_context') return [{}];
-    if (name === 'key_figures') return [{}, { accountingYear: '2026', period: 3 }, { accountingYear: '2025', compare: false }];
+    if (name === 'key_figures') return [{}, { accountingYear: '2026', period: 3 }, { accountingYear: '2025', compare: false }, { fromDate: '2025-11-01', toDate: '2026-01-31' }];
     if (name === 'get_entity') {
       return [
         ...allResources.map(target => ({ ...target, number: 1 })),

@@ -475,7 +475,7 @@ is the default. Anything else is refused before a request is sent.
 | `customer_overview` | `customers:Customers`, `customers:Contacts`, `customers:DeliveryLocations`, `rest:customers`, `rest:customer-groups` |
 | `supplier_overview` | `rest:suppliers`, `rest:supplier-groups`, `suppliers:Contacts`, `suppliers:Groups` |
 | `product_overview` | `products:products`, `products:productgroups`, `products:pricegroups`, `products:salespriceincurrencies`, `rest:products`, `rest:product-groups`, `rest:units` |
-| `key_figures` | Sums only, for an accounting year or a period, with the year before: turnover, gross profit, contribution margin, result before depreciation, operating result, result before tax and result (summed per key figure code from the totals per account); cash, receivables, supplier debt and VAT owed (current balances); unpaid and overdue invoices. No account, entry, customer or supplier |
+| `key_figures` | Sums only, for whole accounting periods as e-conomic defines them, compared with the same dates twelve months earlier (see below): turnover, gross profit, contribution margin, result before depreciation, operating result, result before tax and result (summed per key figure code from the totals per account); cash, receivables, supplier debt and VAT owed (current balances); unpaid and overdue invoices; the base currency's code. No account, entry, customer or supplier |
 | `report_data` | `accounts:Accounts`, `accounts:KeyFigureCodes`, `accounts:TotalIntervals`, `rest:accounts`, `rest:accounting-years`, `accounting-years:AccountingYears`, `accounting-years:accountingYears/periods`, `budgets:budget-figures`; with `rest:accounting-years`, `number` (the year) and `totals: true`, the totals per account for the year or a `period` |
 | `quote_overview` | `rest:quotes/drafts`, `rest:quotes/sent`, `rest:quotes/archived` (one quote by `number` includes its lines) |
 | `order_overview` | `rest:orders/drafts`, `rest:orders/sent`, `rest:orders/archived` (one order by `number` includes its lines) |
@@ -487,6 +487,26 @@ is the default. Anything else is refused before a request is sent.
 | `get_document` | `documents:AttachedDocuments`, `rest:invoices/booked`, `rest:invoices/drafts`; with `number` and `pdf: true` the record's PDF as base64 (at most 4 MB) |
 | `accounting_entries` | `booked-entries:booked-entries`, `booked-entries:booked-entries/matched-pairs`, `journals:draft-entries` |
 | `get_entity` | **Broad** (`broad: true`): one record from any read endpoint in the service catalog, by `serviceId`/`resource`/`number` or a self URL. Give it only to callers that may read all of the agreement's data. |
+
+`key_figures` follows the agreement's own accounting years and periods, read
+from e-conomic on every call (`GET /accounting-years` and
+`/accounting-years/{year}/periods`); an accounting year need not be a calendar
+year or twelve months long (the first may be up to 18 months and begin on any
+day). The span is whole periods: `fromDate` (the first day of a period) and
+`toDate` (the last day of a period), a whole `accountingYear`, or one `period`
+of it. It may cross a change of year and be at most 24 periods. Without input
+it runs from the first day of the accounting year that holds the latest
+finished period to that period's last day, so the month in progress is left
+out unless asked for. The comparison is the same dates twelve months earlier
+(the last day of a month becomes the last day of the same month), read from
+whichever years and periods hold them. When it cannot be made cleanly,
+`comparison` is `null` and `noComparison` says why: `notAskedFor`,
+`beforeFirstAccountingYear`, `longerThanTwelveMonths` or `periodsDoNotMatch`.
+`changePercent` is `null` for a figure whose earlier value is zero or negative,
+and for every figure while a period in the span has not ended
+(`period.includesUnfinishedPeriod`). Totals are read per year when a whole year
+lies in the span, else per period, at most four at a time; nothing is kept
+between calls. Only booked entries count.
 
 Write gateway tools, disabled by default:
 

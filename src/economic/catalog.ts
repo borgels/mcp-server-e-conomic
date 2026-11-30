@@ -547,8 +547,10 @@ function buildEndpointOperations(): EndpointOperation[] {
     customEndpoint('projects', 'POST', '/TimeEntries/approve', 'Approve time entries (no API undo).', 'dangerous'),
     // PDFs of draft and booked invoices (classic REST).
     customEndpoint('rest', 'GET', '/invoices/booked/{number}/pdf', 'Fetch the PDF of a booked invoice.', 'read'),
-    // Totals per account for an accounting year or one of its periods, and
-    // the totals of invoices (classic REST). Read by key_figures and report_data.
+    // The periods of an accounting year, the totals per account for a year or
+    // one of its periods, and the totals of invoices (classic REST). Read by
+    // key_figures and report_data.
+    customEndpoint('rest', 'GET', '/accounting-years/{number}/periods', 'The periods of an accounting year with their dates.', 'read'),
     customEndpoint('rest', 'GET', '/accounting-years/{number}/totals', 'Totals per account for an accounting year.', 'read'),
     customEndpoint('rest', 'GET', '/accounting-years/{number}/periods/{period}/totals', 'Totals per account for a period of an accounting year.', 'read'),
     customEndpoint('rest', 'GET', '/invoices/totals', 'Totals of draft and booked invoices (unpaid, overdue, paid).', 'read'),
