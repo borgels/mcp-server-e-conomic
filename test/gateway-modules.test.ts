@@ -527,6 +527,7 @@ describe('the catalog', () => {
       project_overview: 'project',
       upsert_project: 'project',
       create_time_entry: 'project',
+      create_time_entries: 'project',
       update_time_entry: 'project',
       create_mileage_entry: 'project',
       approve_time_entries: 'project',

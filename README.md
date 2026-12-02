@@ -540,10 +540,31 @@ Write gateway tools, disabled by default:
 | `delete_draft_invoice` | write | Deletes a draft invoice (a draft is neither booked nor sent) |
 | `delete_draft_quote`, `delete_draft_order` | write | Deletes a draft quote or draft order that is neither sent nor archived |
 | `delete_time_entry` | write | Deletes a time entry that is neither approved nor reconciled (invoiced) |
+| `register_payments`, `create_journal_vouchers`, `upsert_products`, `upsert_customers`, `create_time_entries` | write, batch | Many rows of `register_payment`, `create_journal_entries` (one voucher per row), `upsert_product`, `upsert_customer` or `create_time_entry` in one call (below) |
 
 The delete tools read the record's status at e-conomic right before the
 `DELETE`. When the record is not found as a draft, or the status cannot be
 read (any other error, or an answer without a body), nothing is deleted.
+
+Changes in batch (`src/batch.ts`): a batch tool takes `items`, 1 to 200 rows,
+each with the input of its row tool, and runs every row as that tool. Every
+row is checked before anything is sent: its fields against the row tool's
+schema, and everything the row tool checks before its first request (run on a
+client that sends nothing). One bad row and nothing is sent; the error names
+the row (`items[3]`). Then the rows are sent one at a time, at most 4 at once:
+e-conomic has no batch endpoint for these records that answers per row. After
+a 401, 403 or 429 no more rows are sent. The answer has `total`, `ok`,
+`failed`, `unknown` and `items`, one outcome per row by its `index`: `ok`,
+`failed` (certainly not written: refused before its write, its read before the
+write failed, or e-conomic refused the write itself with a 4xx other than 408)
+or `unknown` (a timeout, a broken connection, a 3xx, 408 or 5xx on the write:
+it may have been written, so check it before repeating it). The text says that
+nothing changed only when every row failed, and only then is the result an
+error, starting with e-conomic's own error text as one call would. The catalog
+marks a batch tool with `batch: { itemsField: 'items', maxItems, rowTool,
+itemLogFields }` (the row tool's `logFields`), and `resolveEconomicBatchChange`
+returns each row's values, so a host can log every row before the call. For the
+host's permission check a batch is one call to one tool.
 
 In the embedding, one call is one change: there is no prepare/commit step,
 because the host logs the change (`resolveEconomicChange`) before it calls.
