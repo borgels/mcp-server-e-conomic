@@ -1,4 +1,5 @@
 import { appRoleKey, economicAppRolesFor, type EconomicAppRole } from './economic/app-roles.js';
+import { batchChangedNothing, batchSummary, BatchRowNotSentError, BatchRowWriteError, MAX_BATCH_ITEMS, runBatch, type BatchOutcome } from './batch.js';
 import { EconomicClient, type EconomicBinaryBody, type EconomicRefusedRequest, type QueryValue } from './economic/client.js';
 import {
   ECONOMIC_SERVICES,
@@ -254,6 +255,24 @@ export interface GatewayToolCatalogEntry {
    * text); `resolveEconomicChange` returns their values for a call.
    */
   readonly change?: EconomicChangeSpec;
+  /** Present on a batch tool only (see EconomicBatch). */
+  readonly batch?: EconomicBatch;
+}
+
+/**
+ * A batch tool (src/batch.ts): many independent rows of one write tool (`rowTool`) in one call, in the input field
+ * `itemsField` (always `items`), 1 to `maxItems` of them (never more than 200). Every row is checked before anything is
+ * sent. A successful answer's `structuredContent` has `total`, `ok`, `failed`, `unknown` and `items`, one outcome per
+ * row by its `index`: `ok`, `failed` (certainly not carried out, with the reason) or `unknown` (may have been carried
+ * out). For the host's log: `itemLogFields` are the row tool's own logFields, and `resolveEconomicBatchChange` returns
+ * their values for every row, so the host can write one line per row before the call. For the host's permission check a
+ * batch is one call to one tool.
+ */
+export interface EconomicBatch {
+  readonly itemsField: 'items';
+  readonly maxItems: number;
+  readonly rowTool: string;
+  readonly itemLogFields: readonly EconomicLogField[];
 }
 
 export type EconomicChangeAction = 'create' | 'upsert' | 'register' | 'book' | 'match' | 'delete';
@@ -1441,6 +1460,8 @@ interface ToolSpec extends GatewayToolDefinition {
    * role). The catalog then names no module for the tool.
    */
   moduleEmployees?: boolean;
+  /** Batch tools: the write tool each row runs as, and the most rows per call. */
+  batch?: { readonly rowTool: string; readonly maxItems: number };
 }
 
 interface EconomicModule {
@@ -2240,7 +2261,91 @@ const TOOL_SPECS: ToolSpec[] = [
   }),
 ];
 
+/**
+ * Batch tools (src/batch.ts): each takes `items`, rows of one write tool's input, and runs every row as that tool,
+ * after checking every row. e-conomic's REST API has no batch endpoint for these records that answers per row, so the
+ * rows are sent one at a time, a few at once (BATCH_CONCURRENCY).
+ */
+const BATCH_TOOLS: ReadonlyArray<{ name: string; rowTool: string; title: string; does: string }> = [
+  {
+    name: 'register_payments',
+    rowTool: 'register_payment',
+    title: 'Register e-conomic payments',
+    does: 'Register many payments as draft lines in journals (kassekladde), each as its own voucher, as register_payment does for one: money received from customers or paid to suppliers. Not booked; book them with book_journal_entries. This records payments in the accounts; it does not move money in the bank.',
+  },
+  {
+    name: 'create_journal_vouchers',
+    rowTool: 'create_journal_entries',
+    title: 'Create e-conomic journal vouchers',
+    does: 'Add many vouchers with draft lines to journals (kassekladde), as create_journal_entries does for one voucher: each row is one voucher with its own lines. Not booked; book them with book_journal_entries or book_journal.',
+  },
+  {
+    name: 'upsert_products',
+    rowTool: 'upsert_product',
+    title: 'Create or update e-conomic products',
+    does: 'Create or update many products, as upsert_product does for one, e.g. new sales prices for a range of products. Each row reads the current product and merges the given fields.',
+  },
+  {
+    name: 'upsert_customers',
+    rowTool: 'upsert_customer',
+    title: 'Create or update e-conomic customers',
+    does: 'Create or update many customers, as upsert_customer does for one. A row with customerNumber updates that customer (read-merge-write); a row without creates a new one.',
+  },
+  {
+    name: 'create_time_entries',
+    rowTool: 'create_time_entry',
+    title: 'Register e-conomic project time in batch',
+    does: 'Register many project time entries, as create_time_entry does for one, e.g. a whole week for an employee. Create only; delete_time_entry deletes one that is not approved.',
+  },
+];
+
+for (const { name, rowTool, title, does } of BATCH_TOOLS) {
+  const row = TOOL_SPECS.find(spec => spec.name === rowTool);
+  if (!row?.change || row.booking) throw new Error(`Batch tool ${name}: ${rowTool} is not a write tool that can run in batch.`);
+  TOOL_SPECS.push({
+    name,
+    title,
+    description: `${does} Up to ${MAX_BATCH_ITEMS} rows per call (items). Every row is checked before anything is sent; the answer has one outcome per row: ok, failed (not carried out, with the reason) or unknown (may have been carried out: check it before repeating it). Repeat only failed rows. ${WRITE_NOTE}`,
+    riskLevel: row.riskLevel,
+    enabledByDefault: false,
+    inputSchema: {
+      type: 'object',
+      required: ['items'],
+      properties: {
+        items: {
+          type: 'array',
+          minItems: 1,
+          maxItems: MAX_BATCH_ITEMS,
+          items: structuredClone(row.inputSchema),
+          description: `The rows, 1 to ${MAX_BATCH_ITEMS}, each with the input of ${rowTool}.`,
+        },
+      },
+      additionalProperties: false,
+    },
+    broad: false,
+    reads: [],
+    upstream: row.upstream,
+    booking: false,
+    change: { action: row.change.action, record: row.change.record, logFields: [] },
+    ...(row.module ? { module: row.module } : {}),
+    ...(row.moduleEmployees ? { moduleEmployees: true } : {}),
+    batch: { rowTool, maxItems: MAX_BATCH_ITEMS },
+  });
+}
+
 const SPEC_BY_NAME = new Map(TOOL_SPECS.map(spec => [spec.name, spec]));
+
+/** The catalog's batch entry of a batch tool. */
+function batchOfSpec(spec: ToolSpec): EconomicBatch | undefined {
+  if (!spec.batch) return undefined;
+  const row = SPEC_BY_NAME.get(spec.batch.rowTool);
+  return {
+    itemsField: 'items',
+    maxItems: spec.batch.maxItems,
+    rowTool: spec.batch.rowTool,
+    itemLogFields: (row?.change?.logFields ?? []).map(field => ({ ...field })),
+  };
+}
 
 export { GATEWAY_DELETABLE, GATEWAY_FENCE, fenceRule, type FenceRule } from './economic/fence.js';
 
@@ -2288,6 +2393,7 @@ export const economicToolCatalog: readonly GatewayToolCatalogEntry[] = deepFreez
       ...(module ? { module: module.id } : {}),
       booking: spec.booking,
       ...(spec.change ? { change: { ...spec.change, logFields: spec.change.logFields.map(field => ({ ...field })) } } : {}),
+      ...(spec.batch ? { batch: batchOfSpec(spec) } : {}),
     };
     return entry;
   }),
@@ -2570,10 +2676,42 @@ export function resolveEconomicChange(
         ? input.lineNumbers
         : undefined;
   if (Array.isArray(lines)) values.lineCount = lines.length;
+  // A batch tool: how many rows; resolveEconomicBatchChange gives each row's values.
+  if (spec.batch && Array.isArray(input.items)) values.itemCount = input.items.length;
   return {
     ok: true,
     change: { tool: spec.name, action: spec.change.action, record: spec.change.record, booking: spec.booking, values },
   };
+}
+
+/** The resolution of a batch call: one change per row, in the order of `items` (row i is `items[i]`). */
+export type EconomicBatchChangeResolution =
+  | { readonly ok: true; readonly rowTool: string; readonly rows: readonly EconomicChange[] }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * What a host logs per row of a batch tool before the call (EconomicBatch): each row resolved as its row tool's own
+ * change (resolveEconomicChange), so a row's values are those that tool would log. Refused, with the row named, when
+ * the input is not a batch of 1 to maxItems rows or a row cannot be resolved; a host then sends nothing.
+ */
+export function resolveEconomicBatchChange(toolName: string, input: GatewayJsonObject = {}): EconomicBatchChangeResolution {
+  const spec = typeof toolName === 'string' ? SPEC_BY_NAME.get(toolName) : undefined;
+  if (!spec?.batch) return { ok: false, reason: `${String(toolName).slice(0, 100)} is not a batch tool.` };
+  const whole = resolveEconomicChange(spec.name, input);
+  if (!whole.ok) return whole;
+  const items = Array.isArray(input.items) ? input.items : [];
+  if (items.length < 1 || items.length > spec.batch.maxItems) {
+    return { ok: false, reason: `${spec.name} takes 1 to ${spec.batch.maxItems} rows in items.` };
+  }
+  const rows: EconomicChange[] = [];
+  for (let index = 0; index < items.length; index += 1) {
+    const row = objectValue(items[index]);
+    if (!row) return { ok: false, reason: `items[${index}] must be an object.` };
+    const resolved = resolveEconomicChange(spec.batch.rowTool, row);
+    if (!resolved.ok) return { ok: false, reason: `items[${index}]: ${resolved.reason}` };
+    rows.push(resolved.change);
+  }
+  return { ok: true, rowTool: spec.batch.rowTool, rows };
 }
 
 /** The host policy of one gateway instance, checked and normalised. */
@@ -2826,7 +2964,7 @@ export function createEconomicGateway(options: EconomicGatewayOptions = {}) {
           }
 
           if (contractMode) {
-            return contractToolResult(spec.name, args, target);
+            return spec.batch ? contractBatchResult(spec, args) : contractToolResult(spec.name, args, target);
           }
 
           const grant = callGrantToken(context, options.agreementGrantToken);
@@ -2861,9 +2999,25 @@ export function createEconomicGateway(options: EconomicGatewayOptions = {}) {
           };
 
           try {
+            // A probe for checking a batch's rows: the same client, whose first request is never sent (see rowProblem).
+            const probe = (): EconomicProbe => {
+              let reached = false;
+              const probeClient = new EconomicClient({
+                ...clientOptions,
+                agreementGrantToken: grant,
+                redactor: callRedactor,
+                fetchImpl: (async () => {
+                  reached = true;
+                  throw new Error('The check of a row sends nothing.');
+                }) as typeof fetch,
+              });
+              return { client: probeClient, reached: () => reached };
+            };
             const answered = target
               ? await readResult(client, spec.name, target, args)
-              : await writeResult(client, spec.name, args, writePolicy);
+              : spec.batch
+                ? await batchWriteResult(client, probe, spec, args, writePolicy, callRedactor)
+                : await writeResult(client, spec.name, args, writePolicy);
             return (answered.isError ? await moduleOff(answered.failure) : undefined) ?? answered;
           } catch (error) {
             const off = await moduleOff(failureMetadata(error));
@@ -2947,6 +3101,131 @@ async function readResult(
   return jsonResult(readSummary(toolName, target, data), data);
 }
 
+/** Statuses of a read before a row's write after which no more rows are sent (src/batch.ts stops on them for writes). */
+const STOP_READ_STATUSES: ReadonlySet<number> = new Set([401, 403, 429]);
+
+/** `failure` on a result, when there is one. */
+function withFailure(failure: GatewayFailure | undefined): { failure?: GatewayFailure } {
+  return failure ? { failure } : {};
+}
+
+/** A client whose requests are never sent, and whether a handler got as far as one. */
+interface EconomicProbe {
+  readonly client: EconomicClient;
+  readonly reached: () => boolean;
+}
+
+/**
+ * Why a row cannot be made, found without sending anything: the row tool's handler runs on a probe client whose first
+ * request is never sent. Everything the handler checks before its first request (the fields, their combinations, the
+ * policy, the fence) is checked for every row before any row is sent. A check that needs e-conomic's answer (whether a
+ * product exists) is made when the row is sent, and a row refused then is `failed` (nothing was written).
+ */
+async function rowProblem(
+  probe: () => EconomicProbe,
+  rowTool: string,
+  row: GatewayJsonObject,
+  policy: EconomicPolicy,
+  redactor: SecretRedactor,
+): Promise<string | undefined> {
+  const { client, reached } = probe();
+  try {
+    const answered = await writeResult(client, rowTool, row, policy);
+    return answered.isError ? (answered.content[0]?.text ?? 'refused') : undefined;
+  } catch (error) {
+    // The handler got as far as its first request: the row passes every check that can be made before sending.
+    if (reached()) return undefined;
+    return formatUnknownError(error, redactor);
+  }
+}
+
+/**
+ * A batch tool's call (src/batch.ts): every row is checked first (its fields against the row tool's schema, and
+ * rowProblem), and nothing is sent when one does not pass. Then each row runs as the row tool, a few at a time.
+ *
+ * A row tool returns an error result only before it writes (a refused check, a record that does not exist): `failed`.
+ * It throws when e-conomic answers a request with an error: see sendOne below for how that becomes the row's outcome.
+ */
+async function batchWriteResult(
+  client: EconomicClient,
+  probe: () => EconomicProbe,
+  spec: ToolSpec,
+  input: GatewayJsonObject,
+  policy: EconomicPolicy,
+  redactor: SecretRedactor,
+): Promise<GatewayToolResult> {
+  const batch = spec.batch;
+  const rowSpec = batch ? SPEC_BY_NAME.get(batch.rowTool) : undefined;
+  if (!batch || !rowSpec) return errorResult(`Unsupported e-conomic gateway tool: ${spec.name}`);
+  const items = Array.isArray(input.items) ? input.items : [];
+  if (items.length < 1 || items.length > batch.maxItems) {
+    return errorResult(`Nothing was sent: ${spec.name} takes 1 to ${batch.maxItems} rows in items.`);
+  }
+
+  const rows: GatewayJsonObject[] = [];
+  const problems: string[] = [];
+  for (let index = 0; index < items.length; index += 1) {
+    const row = objectValue(items[index]);
+    if (!row) {
+      problems.push(`items[${index}]: must be an object`);
+      continue;
+    }
+    const unknown = unknownInputFields(rowSpec, row);
+    if (unknown.length > 0) problems.push(`items[${index}]: unknown field(s) ${unknown.map(key => key.slice(0, 40)).join(', ')}`);
+    rows.push(row);
+  }
+  if (problems.length === 0) {
+    for (let index = 0; index < rows.length; index += 1) {
+      const problem = await rowProblem(probe, rowSpec.name, rows[index] as GatewayJsonObject, policy, redactor);
+      if (problem) problems.push(`items[${index}]: ${problem}`);
+    }
+  }
+  if (problems.length > 0) {
+    const more = problems.length > 20 ? `; and ${problems.length - 20} more` : '';
+    return errorResult(`Nothing was sent, because ${problems.length === 1 ? 'a row does' : 'rows do'} not pass the check: ${problems.slice(0, 20).join('; ')}${more}.`);
+  }
+
+  // The first error e-conomic answered with: a batch that changed nothing starts with it, as one call would (a host
+  // recognises a withdrawn grant by e-conomic's own text, and a missing module by its failure).
+  let firstError: unknown;
+  const stoppingReads = new WeakSet<Error>();
+  const outcome = await runBatch(rows, {
+    sendOne: async row => {
+      let answered: GatewayToolResult;
+      try {
+        answered = await writeResult(client, rowSpec.name, row, policy);
+      } catch (error) {
+        firstError ??= error;
+        // Every row tool reads (GET) before it writes, and its write is its last request. e-conomic's answer to a read
+        // means nothing was written; its answer to the write tells the row's outcome by its status (rowWrite's rule).
+        // Anything else (a timeout, a broken connection) leaves the row unknown.
+        if (error instanceof EconomicHttpError) {
+          const text = formatUnknownError(error, redactor);
+          if (error.method === 'GET') {
+            const notSent = new BatchRowNotSentError(text);
+            // A read refused for the key, its rights or the rate limit: no more rows are sent, as after a write.
+            if (STOP_READ_STATUSES.has(error.status)) stoppingReads.add(notSent);
+            throw notSent;
+          }
+          throw new BatchRowWriteError(text, error.status);
+        }
+        throw error;
+      }
+      if (answered.isError) throw new BatchRowNotSentError(answered.content[0]?.text ?? 'refused');
+      return answered.structuredContent ?? null;
+    },
+    describeError: error => formatUnknownError(error, redactor),
+    stopOn: error => error instanceof BatchRowNotSentError && stoppingReads.has(error),
+  });
+  // An error only when every row certainly failed; the outcome per row stays for the host's log.
+  if (batchChangedNothing(outcome)) {
+    const first = firstError === undefined ? undefined : formatUnknownError(firstError, redactor);
+    const text = first === undefined ? batchSummary(outcome) : `${first} ${batchSummary(outcome)}`;
+    return { ...jsonResult(text, outcome), isError: true, ...(firstError === undefined ? {} : withFailure(failureMetadata(firstError))) };
+  }
+  return jsonResult(batchSummary(outcome), outcome);
+}
+
 async function writeResult(
   client: EconomicClient,
   toolName: string,
@@ -3019,6 +3298,29 @@ async function writeResult(
     default:
       return errorResult(`Unsupported e-conomic gateway tool: ${toolName}`);
   }
+}
+
+/** Contract mode: every row of a batch answered by its row tool's fixture, as a batch outcome. */
+function contractBatchResult(spec: ToolSpec, input: GatewayJsonObject): GatewayToolResult {
+  const rowTool = spec.batch?.rowTool ?? '';
+  const items = Array.isArray(input.items) ? input.items : [];
+  if (items.length < 1 || items.length > (spec.batch?.maxItems ?? 0)) {
+    return errorResult(`${spec.name} takes 1 to ${spec.batch?.maxItems ?? MAX_BATCH_ITEMS} rows in items.`);
+  }
+  const outcome: BatchOutcome = { total: items.length, ok: items.length, failed: 0, unknown: 0, items: [] };
+  const rowSpec = SPEC_BY_NAME.get(rowTool);
+  for (let index = 0; index < items.length; index += 1) {
+    const row = objectValue(items[index]);
+    const unknown = row && rowSpec ? unknownInputFields(rowSpec, row) : [];
+    // As live mode: a row that is not an object, or has a field its row tool does not take, refuses the whole call.
+    if (!row || unknown.length > 0) {
+      return errorResult(`Nothing was sent: items[${index}] ${row ? `has unknown field(s) ${unknown.map(key => key.slice(0, 40)).join(', ')}` : 'must be an object'}.`);
+    }
+    const answered = contractToolResult(rowTool, row, undefined);
+    if (answered.isError) return answered;
+    outcome.items.push({ index, status: 'ok', result: answered.structuredContent ?? null });
+  }
+  return jsonResult(batchSummary(outcome), outcome);
 }
 
 function contractToolResult(

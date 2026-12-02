@@ -56,6 +56,11 @@ describe('e-conomic gateway export', () => {
       ['delete_draft_quote', 'write', false],
       ['delete_draft_order', 'write', false],
       ['delete_time_entry', 'write', false],
+      ['register_payments', 'write', false],
+      ['create_journal_vouchers', 'write', false],
+      ['upsert_products', 'write', false],
+      ['upsert_customers', 'write', false],
+      ['create_time_entries', 'write', false],
     ]);
     // Write tools must never be enabled by default.
     const writeTools = economicGatewayTools.filter(tool => tool.riskLevel !== 'read');
@@ -94,6 +99,11 @@ describe('e-conomic gateway export', () => {
       'delete_draft_quote',
       'delete_draft_order',
       'delete_time_entry',
+      'register_payments',
+      'create_journal_vouchers',
+      'upsert_products',
+      'upsert_customers',
+      'create_time_entries',
     ]);
     expect(writeTools.every(tool => tool.enabledByDefault === false)).toBe(true);
   });

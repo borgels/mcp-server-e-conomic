@@ -349,6 +349,9 @@ describe('declared upstream requests', () => {
 
   function inputsFor(name: string): GatewayJsonObject[] {
     if (writeInputs[name]) return writeInputs[name]!;
+    // A batch tool: every sample of its row tool as rows of one call.
+    const batch = economicToolCatalog.find(entry => entry.name === name)?.batch;
+    if (batch) return [{ items: inputsFor(batch.rowTool) }];
     if (name === 'check_connection' || name === 'company_context') return [{}];
     if (name === 'key_figures') return [{}, { accountingYear: '2026', period: 3 }, { accountingYear: '2025', compare: false }, { fromDate: '2025-11-01', toDate: '2026-01-31' }];
     if (name === 'get_entity') {
@@ -399,6 +402,13 @@ describe('declared upstream requests', () => {
           });
           const result = await gateway.callTool(entry.name, input, context('grant-token-for-tests'));
           if (!refused) continue;
+          // A batch whose earlier rows were carried out is not an error: it says which row met the 401.
+          const done = (result.structuredContent as { ok?: number } | undefined)?.ok ?? 0;
+          if (entry.batch && done > 0) {
+            expect(result.isError, `${entry.name} after ${answered}`).toBeUndefined();
+            expect(result.content[0]?.text, `${entry.name} after ${answered}`).toMatch(/e-conomic API request failed with HTTP 401(?!\d)/);
+            continue;
+          }
           expect(result.isError, `${entry.name} after ${answered}`).toBe(true);
           expect(result.content[0]?.text, `${entry.name} ${JSON.stringify(input)} after ${answered}`).toMatch(/^e-conomic API request failed with HTTP 401(?!\d)/);
         }

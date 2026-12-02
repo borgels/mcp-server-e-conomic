@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.29.0
+
+- Changes in batch (`src/batch.ts`, from the server template): new tools
+  `register_payments`, `create_journal_vouchers`, `upsert_products`,
+  `upsert_customers` and `create_time_entries` take `items`, 1 to 200 rows of
+  `register_payment`, `create_journal_entries`, `upsert_product`,
+  `upsert_customer` or `create_time_entry`. Every row is checked before
+  anything is sent; the rows then go one at a time, at most 4 at once. The
+  answer has one outcome per row: `ok`, `failed` (certainly not written, with
+  the reason) or `unknown` (may have been written). Only a batch in which every
+  row failed is an error, and its text starts with e-conomic's own error.
+- Catalog: `batch: { itemsField, maxItems, rowTool, itemLogFields }` on a batch
+  tool, `itemCount` in `resolveEconomicChange`, and the new
+  `resolveEconomicBatchChange` with each row's log values.
+
 ## 0.28.2
 
 - CI and publish workflows check out the code with `persist-credentials: false`,
