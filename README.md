@@ -553,12 +553,14 @@ schema, and everything the row tool checks before its first request (run on a
 client that sends nothing). One bad row and nothing is sent; the error names
 the row (`items[3]`). Then the rows are sent one at a time, at most 4 at once:
 e-conomic has no batch endpoint for these records that answers per row. After
-a 401, 403 or 429 no more rows are sent. The answer has `total`, `ok`,
+a 401, 403 or 429 (on a row's write or on its read before the write) no more
+rows are sent. The answer has `total`, `ok`,
 `failed`, `unknown` and `items`, one outcome per row by its `index`: `ok`,
 `failed` (certainly not written: refused before its write, its read before the
 write failed, or e-conomic refused the write itself with a 4xx other than 408)
-or `unknown` (a timeout, a broken connection, a 3xx, 408 or 5xx on the write:
-it may have been written, so check it before repeating it). The text says that
+or `unknown` (a timeout or a broken connection on any of its requests, or a
+3xx, 408 or 5xx on the write: it may have been written, so check it before
+repeating it). The text says that
 nothing changed only when every row failed, and only then is the result an
 error, starting with e-conomic's own error text as one call would. The catalog
 marks a batch tool with `batch: { itemsField: 'items', maxItems, rowTool,

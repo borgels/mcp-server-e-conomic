@@ -196,6 +196,17 @@ describe('upsert_products', () => {
   });
 });
 
+describe('a refused read', () => {
+  it('stops the batch after a 401 on the read before a write, and every row is failed', async () => {
+    const { gateway, requests } = fakeEconomic({ enableWrites: true }, () => Response.json({ message: 'Unauthorized' }, { status: 401 }));
+    const result = await gateway.callTool('upsert_products', { items: Array.from({ length: 12 }, (_, i) => ({ productNumber: `P-${i}`, salesPrice: 1 })) }, context);
+    expect(result.isError).toBe(true);
+    expect(requests.length).toBeLessThanOrEqual(4);
+    expect(requests.every(r => r.method === 'GET')).toBe(true);
+    expect(result.structuredContent).toMatchObject({ ok: 0, failed: 12, unknown: 0 });
+  });
+});
+
 describe('create_time_entries', () => {
   it('registers a week of time, one entry per row', async () => {
     const { gateway, requests } = fakeEconomic({ enableWrites: true }, () => Response.json({ number: 9 }));
@@ -218,5 +229,7 @@ describe('contract mode', () => {
     const result = await gateway.callTool('register_payments', { items: [payment(1001, 1), payment(1002, 2)] });
     expect(result.isError, result.content[0]?.text).toBeUndefined();
     expect(result.structuredContent).toMatchObject({ total: 2, ok: 2 });
+    const refused = await gateway.callTool('register_payments', { items: [{ ...payment(1001, 1), extra: 1 }] });
+    expect(refused.isError).toBe(true);
   });
 });

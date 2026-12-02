@@ -3101,6 +3101,9 @@ async function readResult(
   return jsonResult(readSummary(toolName, target, data), data);
 }
 
+/** Statuses of a read before a row's write after which no more rows are sent (src/batch.ts stops on them for writes). */
+const STOP_READ_STATUSES: ReadonlySet<number> = new Set([401, 403, 429]);
+
 /** `failure` on a result, when there is one. */
 function withFailure(failure: GatewayFailure | undefined): { failure?: GatewayFailure } {
   return failure ? { failure } : {};
@@ -3185,6 +3188,7 @@ async function batchWriteResult(
   // The first error e-conomic answered with: a batch that changed nothing starts with it, as one call would (a host
   // recognises a withdrawn grant by e-conomic's own text, and a missing module by its failure).
   let firstError: unknown;
+  const stoppingReads = new WeakSet<Error>();
   const outcome = await runBatch(rows, {
     sendOne: async row => {
       let answered: GatewayToolResult;
@@ -3197,7 +3201,12 @@ async function batchWriteResult(
         // Anything else (a timeout, a broken connection) leaves the row unknown.
         if (error instanceof EconomicHttpError) {
           const text = formatUnknownError(error, redactor);
-          if (error.method === 'GET') throw new BatchRowNotSentError(text);
+          if (error.method === 'GET') {
+            const notSent = new BatchRowNotSentError(text);
+            // A read refused for the key, its rights or the rate limit: no more rows are sent, as after a write.
+            if (STOP_READ_STATUSES.has(error.status)) stoppingReads.add(notSent);
+            throw notSent;
+          }
           throw new BatchRowWriteError(text, error.status);
         }
         throw error;
@@ -3206,6 +3215,7 @@ async function batchWriteResult(
       return answered.structuredContent ?? null;
     },
     describeError: error => formatUnknownError(error, redactor),
+    stopOn: error => error instanceof BatchRowNotSentError && stoppingReads.has(error),
   });
   // An error only when every row certainly failed; the outcome per row stays for the host's log.
   if (batchChangedNothing(outcome)) {
@@ -3298,8 +3308,15 @@ function contractBatchResult(spec: ToolSpec, input: GatewayJsonObject): GatewayT
     return errorResult(`${spec.name} takes 1 to ${spec.batch?.maxItems ?? MAX_BATCH_ITEMS} rows in items.`);
   }
   const outcome: BatchOutcome = { total: items.length, ok: items.length, failed: 0, unknown: 0, items: [] };
+  const rowSpec = SPEC_BY_NAME.get(rowTool);
   for (let index = 0; index < items.length; index += 1) {
-    const answered = contractToolResult(rowTool, objectValue(items[index]) ?? {}, undefined);
+    const row = objectValue(items[index]);
+    const unknown = row && rowSpec ? unknownInputFields(rowSpec, row) : [];
+    // As live mode: a row that is not an object, or has a field its row tool does not take, refuses the whole call.
+    if (!row || unknown.length > 0) {
+      return errorResult(`Nothing was sent: items[${index}] ${row ? `has unknown field(s) ${unknown.map(key => key.slice(0, 40)).join(', ')}` : 'must be an object'}.`);
+    }
+    const answered = contractToolResult(rowTool, row, undefined);
     if (answered.isError) return answered;
     outcome.items.push({ index, status: 'ok', result: answered.structuredContent ?? null });
   }
