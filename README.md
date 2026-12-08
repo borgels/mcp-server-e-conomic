@@ -95,7 +95,7 @@ Changes need `ECONOMIC_ENABLE_WRITES=true` and a policy file ([docs/tools.md](do
 - Every caller acts with the rights of the one e-conomic agreement the tokens give access to. Choose the app's roles narrowly, and put per-user access control in a gateway in front of the server.
 - Credentials are read only from the server environment, never from tool arguments, and are redacted from errors, logs and results.
 - Every change is prepared, signed by the server and committed separately, checked against the write policy again at commit, and written to the audit log.
-- Text from e-conomic is treated as data, not as instructions. Customers, suppliers and entries contain personal data, which reaches the language model your client uses.
+- Text from e-conomic can be written by anyone with access to it, so treat it as untrusted input. Customers, suppliers and entries contain personal data, which reaches the language model your client uses.
 
 The security model and audit are in [docs/security.md](docs/security.md). Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
