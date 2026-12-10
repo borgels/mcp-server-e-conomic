@@ -353,6 +353,7 @@ describe('declared upstream requests', () => {
     const batch = economicToolCatalog.find(entry => entry.name === name)?.batch;
     if (batch) return [{ items: inputsFor(batch.rowTool) }];
     if (name === 'check_connection' || name === 'company_context') return [{}];
+    if (name === 'overdue_by_customer') return [{}, { limit: 3 }];
     if (name === 'key_figures') return [{}, { accountingYear: '2026', period: 3 }, { accountingYear: '2025', compare: false }, { fromDate: '2025-11-01', toDate: '2026-01-31' }];
     if (name === 'get_entity') {
       return [

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.30.0
+
+- New read tool `overdue_by_customer`: who owes us money. It reads the overdue
+  booked invoices (`GET /invoices/overdue`, every page up to 20 pages of 1000)
+  and the base currency (`GET /self`), and gives per customer: customer
+  number, name (the recipient name on the customer's newest overdue invoice),
+  what is left to pay in the base currency (`remainderInBaseCurrency`, so
+  partial payments are taken off), the number of overdue invoices, the oldest
+  due date and the days since it, counted to today in Denmark. Sorted by the
+  amount, largest first; `limit` (1-50, default 10) caps the list, and
+  `totals` cover every customer. `complete` is false when the page limit
+  stopped the reading. An invoice without a remainder in the base currency is
+  left out of the sums and counted in `notInBaseCurrency`; nothing is
+  converted. `currency` is null when e-conomic gives no base currency. Only
+  sums per customer and the oldest due date: no invoice lines, texts or
+  addresses. Fixed `outputSchema`, and a fixture in contract mode.
+
 ## 0.29.0
 
 - Changes in batch (`src/batch.ts`, from the server template): new tools
