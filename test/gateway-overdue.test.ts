@@ -1,4 +1,4 @@
-// overdue_by_customer (letmcp#2322): who owes us money, as sums per customer of the overdue booked invoices. All
+// overdue_by_customer: who owes us money, as sums per customer of the overdue booked invoices. All
 // companies, numbers and amounts here are made up.
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -262,5 +262,24 @@ describe('the tool', () => {
     });
     const one = await gateway.callTool('overdue_by_customer', { limit: 1 }, context);
     expect((one.structuredContent as { customers: unknown[] }).customers).toHaveLength(1);
+  });
+});
+
+describe('overdue_by_customer: names and credit notes', () => {
+  const base = { baseCurrency: 'DKK', today: '2026-12-10', complete: true, limit: 10 };
+  const invoice = (over: Record<string, unknown>) => ({ customer: { customerNumber: 7 }, currency: 'DKK', dueDate: '2026-11-01', date: '2026-10-01', remainderInBaseCurrency: 100, ...over });
+
+  it('takes the name from the newest invoice, and null when that one has none', () => {
+    const result = overdueByCustomer(
+      [invoice({ date: '2026-09-01', recipient: { name: 'Gammelt Navn ApS' } }), invoice({ date: '2026-10-15', recipient: {} })],
+      base,
+    );
+    expect(result.customers[0]!.name).toBeNull();
+  });
+
+  it('subtracts a credit note with a negative remainder from the customer', () => {
+    const result = overdueByCustomer([invoice({ remainderInBaseCurrency: 300 }), invoice({ remainderInBaseCurrency: -100 })], base);
+    expect(result.customers[0]!.overdueRemainder).toBe(200);
+    expect(result.customers[0]!.invoiceCount).toBe(2);
   });
 });

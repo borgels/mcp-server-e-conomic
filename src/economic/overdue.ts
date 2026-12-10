@@ -103,8 +103,10 @@ export function overdueByCustomer(
     if (dueDate !== null && (group.oldest === null || dueDate < group.oldest)) group.oldest = dueDate;
     const name = asObject(invoice.recipient).name;
     const date = typeof invoice.date === 'string' ? invoice.date : '';
-    if (typeof name === 'string' && name.trim() && (group.name === null || date > group.nameDate)) {
-      group.name = name.trim();
+    // The name on the newest invoice, also when that invoice has none: then the name is not known (null), never an
+    // older one.
+    if (group.count === 1 || date > group.nameDate) {
+      group.name = typeof name === 'string' && name.trim() ? name.trim() : null;
       group.nameDate = date;
     }
     groups.set(key, group);
