@@ -1,4 +1,5 @@
 import type { GatewayJsonObject, GatewayJsonValue } from '../gateway.js';
+import { OVERDUE_DEFAULT_LIMIT, overdueArgs, overdueByCustomer } from './overdue.js';
 
 export interface GatewayContractFixture {
   text: string;
@@ -106,6 +107,54 @@ const bookedInvoices = [
     grossAmount: 5000,
     remainder: 0,
     customer: { customerNumber: 1002 },
+  },
+];
+
+/** Overdue booked invoices (GET /invoices/overdue) for overdue_by_customer. Made-up customers and amounts. */
+const overdueInvoices = [
+  {
+    bookedInvoiceNumber: 70011,
+    date: '2026-09-01',
+    dueDate: '2026-09-15',
+    currency: 'DKK',
+    grossAmount: 18750,
+    remainder: 18750,
+    remainderInBaseCurrency: 18750,
+    customer: { customerNumber: 1003 },
+    recipient: { name: 'Fjord El ApS' },
+  },
+  {
+    bookedInvoiceNumber: 70014,
+    date: '2026-10-01',
+    dueDate: '2026-10-15',
+    currency: 'DKK',
+    grossAmount: 12500,
+    remainder: 6250,
+    remainderInBaseCurrency: 6250,
+    customer: { customerNumber: 1003 },
+    recipient: { name: 'Fjord El ApS' },
+  },
+  {
+    bookedInvoiceNumber: 70012,
+    date: '2026-10-10',
+    dueDate: '2026-10-24',
+    currency: 'EUR',
+    grossAmount: 2000,
+    remainder: 2000,
+    remainderInBaseCurrency: 14920.5,
+    customer: { customerNumber: 1004 },
+    recipient: { name: 'Havbro Logistik GmbH' },
+  },
+  {
+    bookedInvoiceNumber: 70013,
+    date: '2026-11-02',
+    dueDate: '2026-11-10',
+    currency: 'DKK',
+    grossAmount: 3125,
+    remainder: 3125,
+    remainderInBaseCurrency: 3125,
+    customer: { customerNumber: 1001 },
+    recipient: { name: 'Demo Servicekunde ApS' },
   },
 ];
 
@@ -228,6 +277,20 @@ export function economicGatewayContractFixture(
           invoicesNow: { unpaidGross: 10000, unpaidCount: 1, overdueGross: 0, overdueCount: 0 },
         },
       };
+
+    case 'overdue_by_customer': {
+      const args = overdueArgs(input);
+      const answer = overdueByCustomer(overdueInvoices, {
+        today: '2026-11-30',
+        baseCurrency: 'DKK',
+        complete: true,
+        limit: 'error' in args ? OVERDUE_DEFAULT_LIMIT : args.limit,
+      });
+      return {
+        text: 'Fetched e-conomic contract overdue invoices per customer.',
+        structuredContent: { mode: 'contract', ...answer } as unknown as GatewayJsonValue,
+      };
+    }
 
     case 'report_data':
       return collectionFixture('Fetched e-conomic contract report data.', input, accounts);

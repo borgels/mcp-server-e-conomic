@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createEconomicGateway, economicGatewayTools, economicToolCatalog, type GatewayJsonObject } from '../src/gateway.js';
 
 const context = { credentials: { agreementGrantToken: 'grant-token-for-tests' } };
-const FORMED = ['check_connection', 'company_context', 'key_figures'];
+const FORMED = ['check_connection', 'company_context', 'key_figures', 'overdue_by_customer'];
 
 function formOf(name: string): GatewayJsonObject {
   const schema = economicGatewayTools.find(tool => tool.name === name)?.outputSchema;
