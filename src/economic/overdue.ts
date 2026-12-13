@@ -52,10 +52,13 @@ export interface OverdueByCustomer {
   customers: OverdueCustomerRow[];
 }
 
-const round2 = (value: number): number => {
-  const rounded = Math.round(value * 100) / 100;
-  return Object.is(rounded, -0) ? 0 : rounded;
-};
+/**
+ * An amount in whole hundredths (øre, cent), rounded once per invoice, so every sum made of them adds up to the same
+ * total whichever way it is grouped: per customer, per age bracket or all together. toFixed(6) first, so 3125.555 is not
+ * read as 312555.4999.
+ */
+const toCents = (value: number): number => Math.round(Number((value * 100).toFixed(6)));
+const fromCents = (cents: number): number => (cents === 0 ? 0 : cents / 100);
 
 function asObject(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -115,18 +118,19 @@ export function overdueByCustomer(
       continue;
     }
     if (amount === 0) continue;
+    const cents = toCents(amount);
     const number = finite(asObject(invoice.customer).customerNumber);
     const customerNumber = number !== undefined && Number.isSafeInteger(number) ? number : null;
     const key = customerNumber === null ? 'none' : String(customerNumber);
     const group = groups.get(key) ?? { customerNumber, name: null, nameDate: '', sum: 0, count: 0, oldest: null };
-    group.sum += amount;
+    group.sum += cents;
     group.count += 1;
     const dueDate = isIsoDate(invoice.dueDate) ? invoice.dueDate : null;
     if (dueDate !== null && (group.oldest === null || dueDate < group.oldest)) group.oldest = dueDate;
     // The invoice's own age, not the customer's oldest. A due date of today or later (which /invoices/overdue should
     // not give) counts in the first bracket.
     const bracket = dueDate === null ? unknownAge : ages[ageBracket(daysBetween(dueDate, options.today))]!;
-    bracket.sum += amount;
+    bracket.sum += cents;
     bracket.count += 1;
     const name = asObject(invoice.recipient).name;
     const date = typeof invoice.date === 'string' ? invoice.date : '';
@@ -142,7 +146,7 @@ export function overdueByCustomer(
   const rows: OverdueCustomerRow[] = [...groups.values()].map(group => ({
     customerNumber: group.customerNumber,
     name: group.name,
-    overdueRemainder: round2(group.sum),
+    overdueRemainder: fromCents(group.sum),
     invoiceCount: group.count,
     oldestDueDate: group.oldest,
     daysOverdue: group.oldest === null ? null : daysBetween(group.oldest, options.today),
@@ -159,12 +163,12 @@ export function overdueByCustomer(
     complete: options.complete,
     notInBaseCurrency,
     totals: {
-      overdueRemainder: round2([...groups.values()].reduce((sum, group) => sum + group.sum, 0)),
+      overdueRemainder: fromCents([...groups.values()].reduce((sum, group) => sum + group.sum, 0)),
       invoiceCount: rows.reduce((sum, row) => sum + row.invoiceCount, 0),
       customerCount: rows.length,
     },
-    byAge: OVERDUE_AGE_BRACKETS.map((b, i) => ({ ...b, overdueRemainder: round2(ages[i]!.sum), invoiceCount: ages[i]!.count })),
-    ageUnknown: { overdueRemainder: round2(unknownAge.sum), invoiceCount: unknownAge.count },
+    byAge: OVERDUE_AGE_BRACKETS.map((b, i) => ({ ...b, overdueRemainder: fromCents(ages[i]!.sum), invoiceCount: ages[i]!.count })),
+    ageUnknown: { overdueRemainder: fromCents(unknownAge.sum), invoiceCount: unknownAge.count },
     customers: rows.slice(0, options.limit),
   };
 }

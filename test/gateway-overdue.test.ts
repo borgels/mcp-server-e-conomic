@@ -172,6 +172,32 @@ describe('the age brackets', () => {
     expect(answer.notInBaseCurrency).toBe(1);
   });
 
+  it('adds up to the totals to the øre, also with fractions of an øre and a credit note', () => {
+    const answer = run([
+      invoice({ number: 1, customer: 1001, dueDate: '2026-11-20', inBase: 0.014 }),
+      invoice({ number: 2, customer: 1002, dueDate: '2026-10-01', inBase: 0.014 }),
+      invoice({ number: 3, customer: 1003, dueDate: '2026-11-20', inBase: 100.004 }),
+      invoice({ number: 4, customer: 1003, dueDate: '2026-08-01', inBase: -0.006 }),
+      invoice({ number: 5, customer: 1004, dueDate: '2026-11-01', inBase: 3125.555 }),
+    ]);
+    const cents = (n: number) => Math.round(n * 100);
+    const brackets = answer.byAge.reduce((n, b) => n + cents(b.overdueRemainder), 0) + cents(answer.ageUnknown.overdueRemainder);
+    const customers = answer.customers.reduce((n, c) => n + cents(c.overdueRemainder), 0);
+    expect(brackets).toBe(cents(answer.totals.overdueRemainder));
+    expect(customers).toBe(cents(answer.totals.overdueRemainder));
+    expect(answer.customers.find(c => c.customerNumber === 1004)!.overdueRemainder).toBe(3125.56);
+    // The credit note is 117 days old: it is taken off in its own bracket, over 90.
+    expect(answer.byAge[3]).toEqual({ fromDays: 91, toDays: null, overdueRemainder: -0.01, invoiceCount: 1 });
+  });
+
+  it('puts 60 days in 31-60 and 61 days in 61-90', () => {
+    const answer = run([
+      invoice({ number: 1, customer: 1001, dueDate: '2026-10-01', inBase: 5 }), // 60 days
+      invoice({ number: 2, customer: 1001, dueDate: '2026-09-30', inBase: 7 }), // 61 days
+    ]);
+    expect(answer.byAge.map(b => b.invoiceCount)).toEqual([0, 1, 1, 0]);
+  });
+
   it('covers every customer, also those beyond limit', () => {
     const answer = run(
       [1, 2, 3].map(n => invoice({ number: n, customer: 1000 + n, dueDate: '2026-11-20', inBase: 10 * n })),

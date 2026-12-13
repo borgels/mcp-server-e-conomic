@@ -6,7 +6,10 @@
   brackets of days since each invoice's own due date (1-30, 31-60, 61-90 and
   over 90) with the remainder in the base currency and the number of invoices,
   for every customer, also those beyond `limit`. An invoice without a due date
-  is counted in `ageUnknown`. The brackets and `ageUnknown` add up to `totals`.
+  is counted in `ageUnknown`. Every remainder is now rounded to the øre once per
+  invoice before it is summed, so the brackets, `ageUnknown` and the customers
+  add up to `totals` exactly. A credit note counts in the bracket of its own
+  due date, so a bracket can be negative.
   Fixed `outputSchema`; the tool's name and input are unchanged.
 
 ## 0.30.0
