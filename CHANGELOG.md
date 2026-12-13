@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.31.0
+
+- `overdue_by_customer` also gives what is overdue by age: `byAge` has four
+  brackets of days since each invoice's own due date (1-30, 31-60, 61-90 and
+  over 90) with the remainder in the base currency and the number of invoices,
+  for every customer, also those beyond `limit`. An invoice without a due date
+  is counted in `ageUnknown`. The brackets and `ageUnknown` add up to `totals`.
+  Fixed `outputSchema`; the tool's name and input are unchanged.
+
 ## 0.30.0
 
 - New read tool `overdue_by_customer`: who owes us money. It reads the overdue

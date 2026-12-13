@@ -54,6 +54,13 @@ describe('the sums per customer', () => {
       complete: true,
       notInBaseCurrency: 0,
       totals: { overdueRemainder: 28125.56, invoiceCount: 3, customerCount: 2 },
+      byAge: [
+        { fromDays: 1, toDays: 30, overdueRemainder: 3125.56, invoiceCount: 1 },
+        { fromDays: 31, toDays: 60, overdueRemainder: 6250, invoiceCount: 1 },
+        { fromDays: 61, toDays: 90, overdueRemainder: 18750, invoiceCount: 1 },
+        { fromDays: 91, toDays: null, overdueRemainder: 0, invoiceCount: 0 },
+      ],
+      ageUnknown: { overdueRemainder: 0, invoiceCount: 0 },
       customers: [
         { customerNumber: 1003, name: 'Fjord El ApS', overdueRemainder: 25000, invoiceCount: 2, oldestDueDate: '2026-09-15', daysOverdue: 76 },
         { customerNumber: 1001, name: 'Lindegaard Tømrer ApS', overdueRemainder: 3125.56, invoiceCount: 1, oldestDueDate: '2026-11-10', daysOverdue: 20 },
@@ -134,6 +141,44 @@ describe('the sums per customer', () => {
       invoice({ number: 2, customer: 1003, name: 'Fjord El ApS', date: '2026-08-05', remainder: 1, inBase: 1 }),
     ]);
     expect(answer.customers[0]!.name).toBe('Fjord El ApS');
+  });
+});
+
+describe('the age brackets', () => {
+  it('puts each invoice in the bracket of its own due date, at the edges too', () => {
+    const answer = run([
+      invoice({ number: 1, customer: 1001, dueDate: '2026-10-31', inBase: 100 }), // 30 days
+      invoice({ number: 2, customer: 1001, dueDate: '2026-10-30', inBase: 200 }), // 31 days
+      invoice({ number: 3, customer: 1002, dueDate: '2026-09-01', inBase: 400 }), // 90 days
+      invoice({ number: 4, customer: 1002, dueDate: '2026-08-31', inBase: 800 }), // 91 days
+      invoice({ number: 5, customer: 1003, dueDate: '2026-11-30', inBase: 1600 }), // due today
+    ]);
+    expect(answer.byAge.map(b => [b.overdueRemainder, b.invoiceCount])).toEqual([[1700, 2], [200, 1], [400, 1], [800, 1]]);
+    expect(answer.ageUnknown).toEqual({ overdueRemainder: 0, invoiceCount: 0 });
+    expect(fits(answer).valid).toBe(true);
+  });
+
+  it('counts an invoice without a due date as of unknown age, and the brackets and the unknown add up to the totals', () => {
+    const answer = run([
+      invoice({ number: 1, customer: 1001, inBase: 300 }),
+      invoice({ number: 2, customer: 1001, dueDate: '2026-11-01', inBase: 700 }),
+      invoice({ number: 3, customer: 1002, dueDate: '2026-11-01', currency: 'EUR', remainder: 50 }),
+    ]);
+    expect(answer.ageUnknown).toEqual({ overdueRemainder: 300, invoiceCount: 1 });
+    const sum = answer.byAge.reduce((n, b) => n + b.overdueRemainder, 0) + answer.ageUnknown.overdueRemainder;
+    const count = answer.byAge.reduce((n, b) => n + b.invoiceCount, 0) + answer.ageUnknown.invoiceCount;
+    expect(sum).toBe(answer.totals.overdueRemainder);
+    expect(count).toBe(answer.totals.invoiceCount);
+    expect(answer.notInBaseCurrency).toBe(1);
+  });
+
+  it('covers every customer, also those beyond limit', () => {
+    const answer = run(
+      [1, 2, 3].map(n => invoice({ number: n, customer: 1000 + n, dueDate: '2026-11-20', inBase: 10 * n })),
+      { limit: 1 },
+    );
+    expect(answer.customers).toHaveLength(1);
+    expect(answer.byAge[0]).toEqual({ fromDays: 1, toDays: 30, overdueRemainder: 60, invoiceCount: 3 });
   });
 });
 

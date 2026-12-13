@@ -23,12 +23,32 @@ export interface OverdueCustomerRow {
   daysOverdue: number | null;
 }
 
+/** One age bracket of what is overdue: days since the due date, fromDays to toDays (null: no upper end). */
+export interface OverdueAgeBracket {
+  fromDays: number;
+  toDays: number | null;
+  overdueRemainder: number;
+  invoiceCount: number;
+}
+
+/** The age brackets, in days since the due date: 1-30, 31-60, 61-90 and over 90. */
+export const OVERDUE_AGE_BRACKETS: readonly { fromDays: number; toDays: number | null }[] = [
+  { fromDays: 1, toDays: 30 },
+  { fromDays: 31, toDays: 60 },
+  { fromDays: 61, toDays: 90 },
+  { fromDays: 91, toDays: null },
+];
+
 export interface OverdueByCustomer {
   currency: string | null;
   asOf: string;
   complete: boolean;
   notInBaseCurrency: number;
   totals: { overdueRemainder: number; invoiceCount: number; customerCount: number };
+  /** All overdue invoices counted in totals, by days since their own due date. */
+  byAge: OverdueAgeBracket[];
+  /** Overdue invoices counted in totals that have no due date, so no age. */
+  ageUnknown: { overdueRemainder: number; invoiceCount: number };
   customers: OverdueCustomerRow[];
 }
 
@@ -85,6 +105,8 @@ export function overdueByCustomer(
 ): OverdueByCustomer {
   const groups = new Map<string, Group>();
   let notInBaseCurrency = 0;
+  const ages = OVERDUE_AGE_BRACKETS.map(() => ({ sum: 0, count: 0 }));
+  const unknownAge = { sum: 0, count: 0 };
   for (const raw of invoices) {
     const invoice = asObject(raw);
     const amount = remainderInBase(invoice, options.baseCurrency);
@@ -101,6 +123,11 @@ export function overdueByCustomer(
     group.count += 1;
     const dueDate = isIsoDate(invoice.dueDate) ? invoice.dueDate : null;
     if (dueDate !== null && (group.oldest === null || dueDate < group.oldest)) group.oldest = dueDate;
+    // The invoice's own age, not the customer's oldest. A due date of today or later (which /invoices/overdue should
+    // not give) counts in the first bracket.
+    const bracket = dueDate === null ? unknownAge : ages[ageBracket(daysBetween(dueDate, options.today))]!;
+    bracket.sum += amount;
+    bracket.count += 1;
     const name = asObject(invoice.recipient).name;
     const date = typeof invoice.date === 'string' ? invoice.date : '';
     // The name on the newest invoice, also when that invoice has none: then the name is not known (null), never an
@@ -136,8 +163,16 @@ export function overdueByCustomer(
       invoiceCount: rows.reduce((sum, row) => sum + row.invoiceCount, 0),
       customerCount: rows.length,
     },
+    byAge: OVERDUE_AGE_BRACKETS.map((b, i) => ({ ...b, overdueRemainder: round2(ages[i]!.sum), invoiceCount: ages[i]!.count })),
+    ageUnknown: { overdueRemainder: round2(unknownAge.sum), invoiceCount: unknownAge.count },
     customers: rows.slice(0, options.limit),
   };
+}
+
+/** The index of the age bracket for a number of days since the due date. */
+function ageBracket(days: number): number {
+  const i = OVERDUE_AGE_BRACKETS.findIndex(b => b.toDays === null || days <= b.toDays);
+  return i === -1 ? OVERDUE_AGE_BRACKETS.length - 1 : i;
 }
 
 /** The checked input of overdue_by_customer. */
