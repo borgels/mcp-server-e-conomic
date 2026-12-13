@@ -13,6 +13,7 @@ describe('e-conomic gateway export', () => {
       ['product_overview', 'read', true],
       ['key_figures', 'read', true],
       ['overdue_by_customer', 'read', true],
+      ['bills_due', 'read', true],
       ['report_data', 'read', true],
       ['invoice_overview', 'read', true],
       ['quote_overview', 'read', true],

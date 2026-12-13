@@ -8,8 +8,8 @@ The gateway exports:
 
 - `economicGatewayTools`: stable unprefixed tool definitions with name, title,
   description, risk level, default enablement, and JSON input schema.
-  `check_connection`, `company_context`, `key_figures` and
-  `overdue_by_customer`, whose answer the
+  `check_connection`, `company_context`, `key_figures`,
+  `overdue_by_customer` and `bills_due`, whose answer the
   server composes itself, also have `outputSchema`: the fixed form of their
   `structuredContent` (JSON Schema with an object root; amounts as numbers in
   the base currency rounded to two decimals, dates as ISO 8601, a value
@@ -130,6 +130,7 @@ is the default. Anything else is refused before a request is sent.
 | `product_overview` | `products:products`, `products:productgroups`, `products:pricegroups`, `products:salespriceincurrencies`, `rest:products`, `rest:product-groups`, `rest:units` |
 | `key_figures` | Sums only, for whole accounting periods as e-conomic defines them, compared with the same dates twelve months earlier (see below): turnover, gross profit, contribution margin, result before depreciation, operating result, result before tax and result (summed per key figure code from the totals per account); cash, receivables, supplier debt and VAT owed (current balances); unpaid and overdue invoices; the base currency's code; for one period (or with `byPeriod: true`) the turnover of each period of the year so far with the same dates a year earlier (`byPeriod`). No account, entry, customer or supplier |
 | `overdue_by_customer` | `rest:invoices/overdue` (every page, at most 20 of 1000) and `rest:self` (base currency). Sums only, per customer: customer number, name (recipient name on the newest overdue invoice), remainder in the base currency, invoice count, oldest due date and days overdue (to today in Denmark), largest first; `byAge` sums every overdue invoice by days since its own due date (1-30, 31-60, 61-90, over 90) and `ageUnknown` those without a due date; `limit` 1-50 (default 10) caps the list, `totals` cover all customers; `complete: false` when the page limit stopped the reading; invoices without a base-currency remainder are left out and counted in `notInBaseCurrency`. No invoice lines, texts or addresses |
+| `bills_due` | `booked-entries:booked-entries` (filtered on supplier, unpaid remainder and due date; every page, at most 20), `rest:suppliers` (the names of the suppliers listed) and `rest:self` (base currency). Sums only: what is left to pay in the base currency per day for every day from `fromDate` (default today in Denmark) to `toDate` (default the Sunday that ends that week, at most 31 days), and the largest bills with supplier number, supplier name, amount and due date; `limit` 1-50 (default 10) caps the list, `totals` cover every bill; `complete: false` when the page limit stopped the reading; a part-paid bill in another currency is left out and counted in `notInBaseCurrency`. No entry text, voucher, account or payment details |
 | `report_data` | `accounts:Accounts`, `accounts:KeyFigureCodes`, `accounts:TotalIntervals`, `rest:accounts`, `rest:accounting-years`, `accounting-years:AccountingYears`, `accounting-years:accountingYears/periods`, `budgets:budget-figures`; with `rest:accounting-years`, `number` (the year) and `totals: true`, the totals per account for the year or a `period` |
 | `quote_overview` | `rest:quotes/drafts`, `rest:quotes/sent`, `rest:quotes/archived` (one quote by `number` includes its lines) |
 | `order_overview` | `rest:orders/drafts`, `rest:orders/sent`, `rest:orders/archived` (one order by `number` includes its lines) |
