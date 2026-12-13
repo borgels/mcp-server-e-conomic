@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.32.0
+
+- `key_figures` can also give the turnover of each accounting period of the
+  year up to the last period asked for, each with the same dates twelve months
+  earlier (`byPeriod`). It is given by default when the answer is for one
+  period ("how did November go?") and can be asked for or left out with the
+  new optional input `byPeriod`. Otherwise `byPeriod` is null. The tool's name
+  is unchanged and existing input works as before; `outputSchema` has the new
+  field.
+
 ## 0.31.0
 
 - `overdue_by_customer` also gives what is overdue by age: `byAge` has four

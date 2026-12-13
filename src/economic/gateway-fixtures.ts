@@ -272,6 +272,12 @@ export function economicGatewayContractFixture(
             },
           },
           noComparison: null,
+          // As when byPeriod: true is asked for: one point per month of 2026 so far, with 2025's.
+          byPeriod: Array.from({ length: 10 }, (_, i) => {
+            const month = String(i + 1).padStart(2, '0');
+            const last = new Date(Date.UTC(2026, i + 1, 0)).getUTCDate();
+            return { fromDate: `2026-${month}-01`, toDate: `2026-${month}-${last}`, turnover: 1200, turnoverYearBefore: 1000 };
+          }),
           firstAccountingYearFromDate: '2025-01-01',
           balancesNow: { cash: 5935.5, receivables: 10000, supplierDebt: 2500, vatOwed: 1250 },
           invoicesNow: { unpaidGross: 10000, unpaidCount: 1, overdueGross: 0, overdueCount: 0 },

@@ -582,10 +582,41 @@ describe('key_figures: the answer', () => {
         },
       },
       noComparison: null,
+      byPeriod: null,
       firstAccountingYearFromDate: '2025-01-01',
       balancesNow: { cash: 5935.5, receivables: 12500, supplierDebt: 2500, vatOwed: 1250 },
       invoicesNow: { unpaidGross: 12500, unpaidCount: 3, overdueGross: 5000, overdueCount: 1 },
     });
+  });
+
+  it('gives the turnover per period of the year up to the one asked for, with the year before, by default for one period', async () => {
+    today('2026-12-14');
+    const amounts = (fromDate: string): Array<[number, number]> => [[1010, fromDate.startsWith('2026') ? -1200 : -1000]];
+    const { gateway } = fakeEconomic({ years: calendarYears(2025, 2026), amounts });
+    const november = answer(await gateway.callTool('key_figures', { accountingYear: '2026', period: 11 }, context));
+    const series = november.byPeriod as Array<Record<string, unknown>>;
+    expect(series).toHaveLength(11);
+    expect(series[0]).toEqual({ fromDate: '2026-01-01', toDate: '2026-01-31', turnover: 1200, turnoverYearBefore: 1000 });
+    expect(series.at(-1)).toEqual({ fromDate: '2026-11-01', toDate: '2026-11-30', turnover: 1200, turnoverYearBefore: 1000 });
+    expect(answer(await gateway.callTool('key_figures', { accountingYear: '2026', period: 11, byPeriod: false }, context)).byPeriod).toBeNull();
+    expect(answer(await gateway.callTool('key_figures', { accountingYear: '2026' }, context)).byPeriod).toBeNull();
+    const asked = answer(await gateway.callTool('key_figures', { accountingYear: '2026', byPeriod: true }, context)).byPeriod as unknown[];
+    expect(asked).toHaveLength(12);
+    const alone = answer(await gateway.callTool('key_figures', { accountingYear: '2026', period: 3, compare: false }, context)).byPeriod as Array<Record<string, unknown>>;
+    expect(alone.map(point => point.turnoverYearBefore)).toEqual([null, null, null]);
+  });
+
+  it('has no year before in the series for periods before the first accounting year', async () => {
+    today('2026-12-14');
+    const { gateway } = fakeEconomic({ years: calendarYears(2026), amounts: () => [[1010, -500]] });
+    const result = answer(await gateway.callTool('key_figures', { accountingYear: '2026', period: 2 }, context));
+    expect((result.byPeriod as Array<Record<string, unknown>>).map(point => [point.turnover, point.turnoverYearBefore])).toEqual([[500, null], [500, null]]);
+  });
+
+  it('refuses a byPeriod that is not true or false', async () => {
+    const { gateway } = fakeEconomic({ years: calendarYears(2025, 2026), amounts: () => [] });
+    const result = await gateway.callTool('key_figures', { accountingYear: '2026', byPeriod: 'ja' }, context);
+    expect(result.isError).toBe(true);
   });
 
   it('5: change in percent to one decimal, none when the earlier figure is zero or negative', async () => {
