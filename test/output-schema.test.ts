@@ -134,6 +134,7 @@ describe('live answers', () => {
       figures: zero,
       comparison: null,
       noComparison: 'beforeFirstAccountingYear',
+      byPeriod: null,
       firstAccountingYearFromDate: '2026-01-01',
       balancesNow: { cash: 0, receivables: 0, supplierDebt: 0, vatOwed: 0 },
       invoicesNow: { unpaidGross: null, unpaidCount: null, overdueGross: null, overdueCount: null },
@@ -144,6 +145,10 @@ describe('live answers', () => {
     expect(fits('key_figures', { ...answer, previousYear: { accountingYear: '2025', figures: zero } }).valid).toBe(false);
     expect(fits('key_figures', { ...answer, noComparison: 'notComparable' }).valid).toBe(false);
     expect(fits('key_figures', { ...answer, comparison: undefined }).valid).toBe(false);
+    // byPeriod (0.32.0): its points or null, never left out, an amount never as text.
+    expect(fits('key_figures', { ...answer, byPeriod: [{ fromDate: '2026-01-01', toDate: '2026-01-31', turnover: 1, turnoverYearBefore: null }] }).valid).toBe(true);
+    expect(fits('key_figures', { ...answer, byPeriod: [{ fromDate: '2026-01-01', toDate: '2026-01-31', turnover: '1', turnoverYearBefore: null }] }).valid).toBe(false);
+    expect(fits('key_figures', { ...answer, byPeriod: undefined }).valid).toBe(false);
   });
 });
 

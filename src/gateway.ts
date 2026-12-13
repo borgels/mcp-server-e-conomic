@@ -537,6 +537,23 @@ const keyFiguresOutput = {
       enum: [null, 'notAskedFor', 'beforeFirstAccountingYear', 'longerThanTwelveMonths', 'periodsDoNotMatch'],
       description: 'Why there is no comparison, or null when there is one.',
     },
+    byPeriod: {
+      type: ['array', 'null'],
+      maxItems: 24,
+      description:
+        'The turnover of each period of the accounting year that holds period.toDate, from its first period up to the one that ends on period.toDate, oldest first; null when not asked for. turnoverYearBefore is the turnover of the same dates twelve months earlier, null when compare is false or those dates do not fall on whole periods. The last period may not have ended (period.includesUnfinishedPeriod).',
+      items: {
+        type: 'object',
+        properties: {
+          fromDate: { type: 'string', pattern: OUTPUT_DATE },
+          toDate: { type: 'string', pattern: OUTPUT_DATE },
+          turnover: amount,
+          turnoverYearBefore: { ...amount, type: ['number', 'null'] },
+        },
+        required: ['fromDate', 'toDate', 'turnover', 'turnoverYearBefore'],
+        additionalProperties: false,
+      },
+    },
     firstAccountingYearFromDate: { type: 'string', pattern: OUTPUT_DATE, description: 'The first day e-conomic has figures for.' },
     balancesNow: {
       type: 'object',
@@ -556,7 +573,7 @@ const keyFiguresOutput = {
       additionalProperties: false,
     },
   },
-  required: ['period', 'accountingYears', 'currency', 'figures', 'comparison', 'noComparison', 'firstAccountingYearFromDate', 'balancesNow', 'invoicesNow'],
+  required: ['period', 'accountingYears', 'currency', 'figures', 'comparison', 'noComparison', 'byPeriod', 'firstAccountingYearFromDate', 'balancesNow', 'invoicesNow'],
   additionalProperties: false,
 } satisfies GatewayJsonObject;
 
@@ -1262,6 +1279,11 @@ const keyFiguresInput = {
         'One period number within accountingYear (default: the year of the latest finished period). It is turned into its dates, and the comparison follows the dates, not the number.',
     },
     compare: { type: 'boolean', description: 'Also give the figures for the same dates twelve months earlier (default true).' },
+    byPeriod: {
+      type: 'boolean',
+      description:
+        'Also give the turnover of each period of the accounting year up to the last period asked for, each with the same dates a year earlier (byPeriod in the answer). Default: true when the answer is for one period ("how did November go?"), else false.',
+    },
   },
   additionalProperties: false,
 } satisfies GatewayJsonObject;
@@ -1841,7 +1863,7 @@ const TOOL_SPECS: ToolSpec[] = [
     name: 'key_figures',
     title: 'Get e-conomic key figures',
     description:
-      'Key figures for whole accounting periods as e-conomic defines them (default: from the first day of the accounting year to the end of the latest finished period), compared with the same dates twelve months earlier: turnover, gross profit, contribution margin, result before depreciation, operating result, result before tax and result, from the totals per key figure code; cash, receivables, supplier debt and VAT owed from the current balances; unpaid and overdue invoices. fromDate and toDate must lie on e-conomic\'s period boundaries (first and last day of a period); accounting years need not be calendar years or twelve months long. "The year before" is the same dates twelve months earlier, read from whichever accounting years and periods hold them; when that cannot be done cleanly, comparison is null and noComparison says why. Only booked entries count: draft entries in a journal do not. Only sums: no account, entry, customer or supplier.',
+      'Key figures for whole accounting periods as e-conomic defines them (default: from the first day of the accounting year to the end of the latest finished period), compared with the same dates twelve months earlier: turnover, gross profit, contribution margin, result before depreciation, operating result, result before tax and result, from the totals per key figure code; cash, receivables, supplier debt and VAT owed from the current balances; unpaid and overdue invoices. fromDate and toDate must lie on e-conomic\'s period boundaries (first and last day of a period); accounting years need not be calendar years or twelve months long. "The year before" is the same dates twelve months earlier, read from whichever accounting years and periods hold them; when that cannot be done cleanly, comparison is null and noComparison says why. For one period (or with byPeriod: true), byPeriod also gives the turnover of each period of that accounting year so far with the same dates a year earlier. Only booked entries count: draft entries in a journal do not. Only sums: no account, entry, customer or supplier.',
     riskLevel: 'read',
     enabledByDefault: true,
     inputSchema: keyFiguresInput,
@@ -3915,6 +3937,8 @@ interface KeyFiguresArgs {
   year?: string;
   period?: number;
   compare: boolean;
+  /** Unset: the default, true when the answer is for one period. */
+  byPeriod?: boolean;
 }
 
 /** The checked input of key_figures. */
@@ -3928,6 +3952,7 @@ function keyFiguresArgs(input: GatewayJsonObject): KeyFiguresArgs | { error: str
     return { error: 'period must be a whole number 1-99.' };
   }
   if (input.compare !== undefined && typeof input.compare !== 'boolean') return { error: 'compare must be true or false.' };
+  if (input.byPeriod !== undefined && typeof input.byPeriod !== 'boolean') return { error: 'byPeriod must be true or false.' };
   for (const name of ['fromDate', 'toDate'] as const) {
     if (input[name] !== undefined && !isIsoDate(input[name])) return { error: `${name} must be a date written as YYYY-MM-DD.` };
   }
@@ -3943,6 +3968,7 @@ function keyFiguresArgs(input: GatewayJsonObject): KeyFiguresArgs | { error: str
     ...(typeof year === 'string' ? { year: year.trim() } : {}),
     ...(typeof period === 'number' ? { period } : {}),
     compare: input.compare !== false,
+    ...(typeof input.byPeriod === 'boolean' ? { byPeriod: input.byPeriod } : {}),
   };
 }
 
@@ -4273,6 +4299,36 @@ async function comparisonPlan(
   }
 }
 
+/**
+ * The periods of byPeriod: those of the accounting year that holds the span's last day, from its first period to the
+ * one that ends on it, each with the plan for the same dates a year earlier when that is whole periods.
+ */
+async function seriesPlan(
+  args: KeyFiguresArgs,
+  span: { fromDate: string; toDate: string },
+  years: FiscalYear[],
+  periodsOf: (year: FiscalYear) => Promise<FiscalPeriod[]>,
+): Promise<Array<{ fromDate: string; toDate: string; read: { key: string; year: FiscalYear; period: number }; before: Extract<SpanPlan, { ok: true }> | null }>> {
+  const year = yearHolding(years, span.toDate);
+  if (!year) return [];
+  const periods = (await periodsOf(year)).filter(period => period.toDate <= span.toDate).slice(-KEY_FIGURE_MAX_PERIODS);
+  const points = [];
+  for (const period of periods) {
+    let before: Extract<SpanPlan, { ok: true }> | null = null;
+    const fromDate = sameDateYearBefore(period.fromDate);
+    if (args.compare && fromDate >= years[0]!.fromDate) {
+      try {
+        const plan = await planSpan(years, fromDate, sameDateYearBefore(period.toDate), periodsOf);
+        if (plan.ok) before = plan;
+      } catch (error) {
+        if (!(error instanceof KeyFiguresRefusal)) throw error;
+      }
+    }
+    points.push({ fromDate: period.fromDate, toDate: period.toDate, read: { key: `${year.id}#${period.number}`, year, period: period.number }, before });
+  }
+  return points;
+}
+
 /** Runs the tasks at most `limit` at a time, in order, and stops taking new ones after a failure. */
 async function inBatches<T, R>(items: T[], limit: number, task: (item: T) => Promise<R>): Promise<R[]> {
   const results: R[] = new Array<R>(items.length);
@@ -4381,10 +4437,15 @@ async function keyFiguresFor(client: EconomicClient, args: KeyFiguresArgs): Prom
   if (!current.ok) throw new KeyFiguresRefusal(current.reason);
   const unfinished = span.toDate >= today;
   const earlier = await comparisonPlan(args, span, years, periodsOf);
+  const series = (args.byPeriod ?? current.periods === 1) ? await seriesPlan(args, span, years, periodsOf) : null;
 
   // Each total is read once, at most KEY_FIGURE_PARALLEL at a time.
   const wanted = new Map<string, { key: string; year: FiscalYear; period?: number }>();
-  for (const item of [...totalsToRead(current.parts), ...('plan' in earlier ? totalsToRead(earlier.plan.parts) : [])]) wanted.set(item.key, item);
+  for (const item of [
+    ...totalsToRead(current.parts),
+    ...('plan' in earlier ? totalsToRead(earlier.plan.parts) : []),
+    ...(series ?? []).flatMap(point => [point.read, ...(point.before ? totalsToRead(point.before.parts) : [])]),
+  ]) wanted.set(item.key, item);
   const reads = [...wanted.values()];
   const amounts = await inBatches(reads, KEY_FIGURE_PARALLEL, item => totalsPerAccount(client, item.year, item.period));
   const read = new Map(reads.map((item, index) => [item.key, amounts[index]!]));
@@ -4434,6 +4495,15 @@ async function keyFiguresFor(client: EconomicClient, args: KeyFiguresArgs): Prom
     };
   }
   const noComparison = 'reason' in earlier ? earlier.reason : null;
+  const turnoverOf = (amounts: Map<number, number>) => resultFigures(sumByCode(codeOf, amounts)).turnover as number;
+  const byPeriod = series === null
+    ? null
+    : series.map(point => ({
+      fromDate: point.fromDate,
+      toDate: point.toDate,
+      turnover: turnoverOf(read.get(point.read.key) ?? new Map()),
+      turnoverYearBefore: point.before ? turnoverOf(spanTotals(point.before.parts, read)) : null,
+    }));
 
   const result: GatewayJsonObject = {
     period: { fromDate: span.fromDate, toDate: span.toDate, periods: current.periods, includesUnfinishedPeriod: unfinished },
@@ -4442,6 +4512,7 @@ async function keyFiguresFor(client: EconomicClient, args: KeyFiguresArgs): Prom
     figures,
     comparison,
     noComparison,
+    byPeriod,
     firstAccountingYearFromDate: years[0]!.fromDate,
     balancesNow: {
       cash: round2(balanceSums.get(14) ?? 0),
