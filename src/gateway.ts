@@ -586,6 +586,30 @@ const overdueByCustomerOutput = {
       required: ['overdueRemainder', 'invoiceCount', 'customerCount'],
       additionalProperties: false,
     },
+    byAge: {
+      type: 'array',
+      minItems: 4,
+      maxItems: 4,
+      description: 'Every overdue invoice counted in totals, by days since its own due date: 1-30, 31-60, 61-90 and over 90 (toDays null). An invoice due today or later counts in the first.',
+      items: {
+        type: 'object',
+        properties: {
+          fromDays: { type: 'integer', minimum: 1 },
+          toDays: { type: ['integer', 'null'], minimum: 1 },
+          overdueRemainder: amount,
+          invoiceCount: { type: 'integer', minimum: 0 },
+        },
+        required: ['fromDays', 'toDays', 'overdueRemainder', 'invoiceCount'],
+        additionalProperties: false,
+      },
+    },
+    ageUnknown: {
+      type: 'object',
+      description: 'Overdue invoices counted in totals that have no due date, so they are in no age bracket.',
+      properties: { overdueRemainder: amount, invoiceCount: { type: 'integer', minimum: 0 } },
+      required: ['overdueRemainder', 'invoiceCount'],
+      additionalProperties: false,
+    },
     customers: {
       type: 'array',
       maxItems: OVERDUE_MAX_LIMIT,
@@ -605,7 +629,7 @@ const overdueByCustomerOutput = {
       },
     },
   },
-  required: ['currency', 'asOf', 'complete', 'notInBaseCurrency', 'totals', 'customers'],
+  required: ['currency', 'asOf', 'complete', 'notInBaseCurrency', 'totals', 'byAge', 'ageUnknown', 'customers'],
   additionalProperties: false,
 } satisfies GatewayJsonObject;
 
