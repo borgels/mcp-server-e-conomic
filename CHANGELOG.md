@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.33.0
+
+- New read tool `bills_due`: which bills fall due. It reads the open supplier
+  invoices from the booked entries (`GET /booked-entries` with a filter on
+  supplier, remainder and due date, every page up to 20), the base currency
+  (`GET /self`) and the names of the suppliers listed (`GET /suppliers`), and
+  gives what is left to pay in the base currency per day for every day from
+  `fromDate` (default today in Denmark) to `toDate` (default the Sunday that
+  ends that week, at most 31 days), the largest bills (`limit`, default 10, at
+  most 50) with supplier number, supplier name, amount and due date, and
+  totals for every bill in the span. A bill in another currency counts at the
+  amount booked in the base currency while nothing is paid on it; a part-paid
+  one is left out and counted in `notInBaseCurrency`. Fixed `outputSchema`.
+  No entry text, voucher, account or payment details.
+
 ## 0.32.0
 
 - `key_figures` can also give the turnover of each accounting period of the
