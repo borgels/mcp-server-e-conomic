@@ -14,6 +14,7 @@ const context = { credentials: { agreementGrantToken: 'grant-token-for-tests' } 
 function fakeEconomic(policy: EconomicHostPolicy, answer: (request: Request, body: unknown) => Response | undefined = () => undefined) {
   const requests: Array<{ method: string; path: string; body?: unknown }> = [];
   const gateway = createEconomicGateway({
+    readRetryDelaysMs: [],
     appSecretToken: 'app-secret-for-tests',
     policy,
     fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
@@ -151,6 +152,7 @@ describe('register_payments', () => {
 
   it('leaves a row unknown when the connection breaks during its write', async () => {
     const gateway = createEconomicGateway({
+      readRetryDelaysMs: [],
       appSecretToken: 'app-secret-for-tests',
       policy: { enableWrites: true },
       fetchImpl: (async () => {

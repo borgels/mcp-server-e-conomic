@@ -31,6 +31,7 @@ function fakeEconomic(policy: EconomicHostPolicy | undefined, respond: Responder
     return respond(request.method, path) ?? defaultResponse(request.method, path);
   });
   const gateway = createEconomicGateway({
+    readRetryDelaysMs: [],
     appSecretToken: 'fake-app-secret-ccccdddd',
     fetchImpl: fetchImpl as unknown as typeof fetch,
     ...(policy ? { policy } : {}),

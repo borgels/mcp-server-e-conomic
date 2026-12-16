@@ -179,6 +179,7 @@ function jsonResponse(payload: unknown): Response {
 describe('EconomicClient redirects, error bodies and configuration', () => {
   function client(fetchImpl: typeof fetch): EconomicClient {
     return new EconomicClient({
+      readRetryDelaysMs: [],
       appSecretToken: 'app-secret-value-123',
       agreementGrantToken: 'grant-token-value-456',
       restBaseUrl: 'https://example.test',
@@ -229,6 +230,7 @@ describe('error message bounds', () => {
       async () => new Response(`app-secret-value-123 ${'y'.repeat(5_000)}`, { status: 502, headers: { 'content-type': 'text/html' } }),
     );
     const client = new EconomicClient({
+      readRetryDelaysMs: [],
       appSecretToken: 'app-secret-value-123',
       agreementGrantToken: 'grant-token-value-456',
       restBaseUrl: 'https://example.test',
@@ -279,6 +281,7 @@ describe('refused requests', () => {
       '/accounts': 500,
     };
     const client = new EconomicClient({
+      readRetryDelaysMs: [],
       appSecretToken: 'app-secret',
       agreementGrantToken: 'grant-token',
       fetchImpl: (async (input: string | URL | Request) =>

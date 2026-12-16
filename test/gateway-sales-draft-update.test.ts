@@ -15,6 +15,7 @@ type Seen = { method: string; path: string; body?: unknown };
 function fakeEconomic(answer: (method: string, path: string) => Response | undefined) {
   const requests: Seen[] = [];
   const gateway = createEconomicGateway({
+    readRetryDelaysMs: [],
     appSecretToken: 'app-secret-for-tests',
     policy: { enableWrites: true },
     fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
