@@ -8,8 +8,9 @@
   e-conomic no longer fails a tool that reads several resources (such as
   `company_context`, `key_figures`, `overdue_by_customer` or `bills_due`).
   A write (POST, PUT, PATCH, DELETE) is never sent twice, a timeout is not
-  tried again, and a 503 with a Retry-After longer than 2 seconds is not
-  waited for. The pauses can be set or turned off with the client option and
+  tried again, nothing is tried again once 5 seconds have passed since the
+  read was first sent, and a Retry-After longer than 2 seconds is not waited
+  for. The pauses can be set or turned off with the client option and
   `./gateway` option `readRetryDelaysMs` (`[]` turns them off).
 
 ## 0.33.0

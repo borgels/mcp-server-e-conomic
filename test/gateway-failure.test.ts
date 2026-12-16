@@ -11,7 +11,7 @@ const LOG_ID = 'abcdef0123456789abcdef0123456789';
 const URL_SELF = 'https://restapi.e-conomic.com/self';
 
 function gatewayWith(fetchImpl: typeof fetch, grant = GRANT, extra: Record<string, unknown> = {}) {
-  return createEconomicGateway({ appSecretToken: APP_SECRET, agreementGrantToken: grant, fetchImpl, ...extra });
+  return createEconomicGateway({ appSecretToken: APP_SECRET, agreementGrantToken: grant, fetchImpl, readRetryDelaysMs: [], ...extra });
 }
 
 function answering(status: number, headers: Record<string, string>, body: unknown = { message: 'Customer Jane Doe not found', errorCode: 'E_NOPE', logId: LOG_ID }) {

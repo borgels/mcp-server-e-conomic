@@ -50,6 +50,12 @@ const RETRIED_READ_STATUSES = new Set([500, 502, 503, 504]);
 /** The longest Retry-After (seconds) a new try waits for; a longer one ends the tries. */
 const MAX_RETRY_AFTER_SECONDS = 2;
 
+/**
+ * A read is only tried again while this many milliseconds have passed since it was first sent. A failure that came
+ * slowly (a 504 after 25 seconds) is not a short outage, and the caller should not wait three times as long.
+ */
+const READ_RETRY_WINDOW_MS = 5_000;
+
 /** Headers a caller can never set: the credentials are the client's own. */
 const RESERVED_HEADERS = new Set(['x-appsecrettoken', 'x-agreementgranttoken']);
 
@@ -275,21 +281,24 @@ export class EconomicClient {
 
   /**
    * Sends a read, and sends it again after a pause when e-conomic answered with a status in RETRIED_READ_STATUSES or
-   * the connection broke before an answer. A timeout is not tried again (it has already waited the full time), nor is
-   * a 503 whose Retry-After is longer than MAX_RETRY_AFTER_SECONDS. The last answer or error is what the caller gets.
+   * the connection broke before an answer, as long as READ_RETRY_WINDOW_MS has not passed since it was first sent. A
+   * timeout is not tried again (it has already waited the full time), nor is an answer whose Retry-After is longer
+   * than MAX_RETRY_AFTER_SECONDS. The last answer or error is what the caller gets.
    */
   private async sendRead(send: () => Promise<Response>): Promise<Response> {
+    const started = Date.now();
     for (let attempt = 0; ; attempt += 1) {
       const delay = this.readRetryDelaysMs[attempt];
       let response: Response;
       try {
         response = await send();
       } catch (error) {
-        if (delay === undefined || !isBrokenConnection(error)) throw error;
+        if (delay === undefined || !isBrokenConnection(error) || Date.now() - started > READ_RETRY_WINDOW_MS) throw error;
         await sleep(delay);
         continue;
       }
       if (delay === undefined || !RETRIED_READ_STATUSES.has(response.status)) return response;
+      if (Date.now() - started > READ_RETRY_WINDOW_MS) return response;
       const retryAfter = retryAfterSeconds(response.headers.get('retry-after'));
       if (retryAfter !== undefined && retryAfter > MAX_RETRY_AFTER_SECONDS) return response;
       void response.body?.cancel().catch(() => undefined);
@@ -338,11 +347,12 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
- * A connection that broke before e-conomic answered (fetch rejects with a TypeError, "fetch failed"). A timeout or an
- * abort (a DOMException named TimeoutError or AbortError) is not one.
+ * A connection that broke before e-conomic answered: fetch rejects with a TypeError whose message is "fetch failed".
+ * Any other TypeError (a request fetch refuses to build, such as a GET with a body) will not pass by trying again,
+ * and a timeout or an abort (a DOMException named TimeoutError or AbortError) is not one.
  */
 function isBrokenConnection(error: unknown): boolean {
-  return error instanceof TypeError;
+  return error instanceof TypeError && error.message === 'fetch failed';
 }
 
 /** Retry-After in whole seconds; undefined when absent or given as a date. */

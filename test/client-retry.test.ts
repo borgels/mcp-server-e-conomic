@@ -69,6 +69,48 @@ describe('a read is tried again after a short outage at e-conomic', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
+  it('waits for a short Retry-After before the next try', async () => {
+    const fetchImpl = vi
+      .fn(async () => Response.json({ ok: true }))
+      .mockImplementationOnce(async () => new Response('busy', { status: 503, headers: { 'retry-after': '1' } }));
+    const started = Date.now();
+    await expect(clientWith(fetchImpl).rest('/self')).resolves.toEqual({ ok: true });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(900);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('closes the body of an answer it does not use', async () => {
+    const cancel = vi.fn();
+    const body = new ReadableStream({ pull() {}, cancel });
+    const fetchImpl = vi
+      .fn(async () => Response.json({ ok: true }))
+      .mockImplementationOnce(async () => new Response(body, { status: 502 }));
+    await expect(clientWith(fetchImpl).rest('/self')).resolves.toEqual({ ok: true });
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not try again a TypeError that is not a broken connection', async () => {
+    const fetchImpl = answers(new TypeError('Request with GET/HEAD method cannot have body.'), 200);
+    await expect(clientWith(fetchImpl).rest('/self')).rejects.toThrow('cannot have body');
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not try again once five seconds have passed since the read was first sent', async () => {
+    const now = vi.spyOn(Date, 'now');
+    try {
+      let clock = 1_000_000;
+      now.mockImplementation(() => clock);
+      const fetchImpl = vi.fn(async () => {
+        clock += 6_000; // e-conomic answered slowly
+        return new Response('Gateway timeout', { status: 504 });
+      });
+      await expect(clientWith(fetchImpl).rest('/self')).rejects.toMatchObject({ status: 504 });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('never sends a write twice', async () => {
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
       const fetchImpl = answers(502, 200);
