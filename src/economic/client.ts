@@ -30,7 +30,25 @@ export interface EconomicClientOptions {
    * gateway sets it; the standalone server does not.
    */
   fence?: boolean;
+  /**
+   * Pauses, in milliseconds, before each new try of a read (GET) that e-conomic answered with 500, 502, 503 or 504,
+   * or whose connection broke before an answer. One entry per extra try; `[]` turns the tries off. A write is never
+   * sent twice. Defaults to READ_RETRY_DELAYS_MS.
+   */
+  readRetryDelaysMs?: readonly number[];
 }
+
+/**
+ * A short outage at e-conomic (a 502 from its load balancer, a 503 while it restarts) usually passes within a second
+ * or two. A read is tried twice more before the error reaches the caller.
+ */
+export const READ_RETRY_DELAYS_MS: readonly number[] = [300, 1_000];
+
+/** Statuses of a read that are tried again: errors on e-conomic's side that tend to pass. */
+const RETRIED_READ_STATUSES = new Set([500, 502, 503, 504]);
+
+/** The longest Retry-After (seconds) a new try waits for; a longer one ends the tries. */
+const MAX_RETRY_AFTER_SECONDS = 2;
 
 /** Headers a caller can never set: the credentials are the client's own. */
 const RESERVED_HEADERS = new Set(['x-appsecrettoken', 'x-agreementgranttoken']);
@@ -85,6 +103,7 @@ export class EconomicClient {
   private readonly timeoutMs: number;
   private readonly redactor: SecretRedactor;
   private readonly fence: boolean;
+  private readonly readRetryDelaysMs: readonly number[];
   private readonly refusedRequests: EconomicRefusedRequest[] = [];
 
   /**
@@ -115,6 +134,9 @@ export class EconomicClient {
       options.timeoutMs ?? readEnvInteger('ECONOMIC_TIMEOUT_MS', 30_000, { min: 1, max: 600_000 }, env);
     this.redactor = options.redactor ?? defaultRedactor();
     this.fence = options.fence === true;
+    this.readRetryDelaysMs = (options.readRetryDelaysMs ?? READ_RETRY_DELAYS_MS).filter(
+      (delay) => Number.isFinite(delay) && delay >= 0,
+    );
     this.redactor.add(this.appSecretToken);
     this.redactor.add(this.agreementGrantToken);
   }
@@ -195,14 +217,17 @@ export class EconomicClient {
           ? undefined
           : JSON.stringify(normalizeJsonBody(options.body));
 
-    const response = await this.fetchImpl(resolvedUrl, {
-      method,
-      headers,
-      body: fetchBody,
-      // Never follow a redirect: the token headers would be resent to the target.
-      redirect: 'manual',
-      signal: AbortSignal.timeout(this.timeoutMs),
-    });
+    const send = () =>
+      this.fetchImpl(resolvedUrl, {
+        method,
+        headers,
+        body: fetchBody,
+        // Never follow a redirect: the token headers would be resent to the target.
+        redirect: 'manual',
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+    // Only a read is tried again: a write that failed may still have happened at e-conomic.
+    const response = method === 'GET' ? await this.sendRead(send) : await send();
 
     if (response.status >= 300 && response.status < 400) {
       void response.body?.cancel().catch(() => undefined);
@@ -248,6 +273,30 @@ export class EconomicClient {
     return body as T;
   }
 
+  /**
+   * Sends a read, and sends it again after a pause when e-conomic answered with a status in RETRIED_READ_STATUSES or
+   * the connection broke before an answer. A timeout is not tried again (it has already waited the full time), nor is
+   * a 503 whose Retry-After is longer than MAX_RETRY_AFTER_SECONDS. The last answer or error is what the caller gets.
+   */
+  private async sendRead(send: () => Promise<Response>): Promise<Response> {
+    for (let attempt = 0; ; attempt += 1) {
+      const delay = this.readRetryDelaysMs[attempt];
+      let response: Response;
+      try {
+        response = await send();
+      } catch (error) {
+        if (delay === undefined || !isBrokenConnection(error)) throw error;
+        await sleep(delay);
+        continue;
+      }
+      if (delay === undefined || !RETRIED_READ_STATUSES.has(response.status)) return response;
+      const retryAfter = retryAfterSeconds(response.headers.get('retry-after'));
+      if (retryAfter !== undefined && retryAfter > MAX_RETRY_AFTER_SECONDS) return response;
+      void response.body?.cancel().catch(() => undefined);
+      await sleep(Math.max(delay, (retryAfter ?? 0) * 1_000));
+    }
+  }
+
   /** Which of the two base URLs a request was built on; undefined for a URL on neither. */
   private surfaceOf(resolvedUrl: string): 'rest' | 'openapi' | undefined {
     const on = (base: string) => resolvedUrl === base || resolvedUrl.startsWith(`${trimTrailingSlash(base)}/`);
@@ -282,6 +331,24 @@ export class EconomicClient {
       );
     }
   }
+}
+
+function sleep(ms: number): Promise<void> {
+  return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+}
+
+/**
+ * A connection that broke before e-conomic answered (fetch rejects with a TypeError, "fetch failed"). A timeout or an
+ * abort (a DOMException named TimeoutError or AbortError) is not one.
+ */
+function isBrokenConnection(error: unknown): boolean {
+  return error instanceof TypeError;
+}
+
+/** Retry-After in whole seconds; undefined when absent or given as a date. */
+function retryAfterSeconds(value: string | null): number | undefined {
+  if (value === null || !/^\s*\d+\s*$/.test(value)) return undefined;
+  return Number(value.trim());
 }
 
 /** Error bodies are read up to this many bytes; the rest is discarded. */

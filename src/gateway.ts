@@ -139,6 +139,11 @@ export interface EconomicGatewayOptions {
   fetchImpl?: typeof fetch;
   /** Per-request time limit. Default 30 seconds. */
   timeoutMs?: number;
+  /**
+   * Pauses (ms) before each new try of a read that e-conomic answered with 500, 502, 503 or 504, or whose connection
+   * broke. Default 300 and 1000 ms (two more tries); `[]` turns them off. A write is never tried again.
+   */
+  readRetryDelaysMs?: readonly number[];
   /** Answer from built-in fixtures; no credentials, no requests. */
   contractMode?: boolean;
   /**
@@ -3120,6 +3125,7 @@ export function createEconomicGateway(options: EconomicGatewayOptions = {}) {
     openApiBaseUrl: options.openApiBaseUrl ?? DEFAULT_OPENAPI_BASE_URL,
     fetchImpl: options.fetchImpl,
     timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    readRetryDelaysMs: options.readRetryDelaysMs,
     // Never read the environment on the embedded path.
     credentialEnv: {},
     // The fixed fence (GATEWAY_FENCE) applies to every request, whatever the policy.

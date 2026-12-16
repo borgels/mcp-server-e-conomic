@@ -229,6 +229,7 @@ describe('tokens never reach the caller', () => {
 
   function echoingGateway(response: (echo: string) => Response, echo: string) {
     return createEconomicGateway({
+      readRetryDelaysMs: [],
       appSecretToken: APP_SECRET,
       fetchImpl: (async () => response(echo)) as typeof fetch,
     });

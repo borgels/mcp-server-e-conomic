@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.33.1
+
+- A read (GET) that e-conomic answers with 500, 502, 503 or 504, or whose
+  connection breaks before an answer, is tried twice more after short pauses
+  (300 ms and 1 s) before the error reaches the caller. A short outage at
+  e-conomic no longer fails a tool that reads several resources (such as
+  `company_context`, `key_figures`, `overdue_by_customer` or `bills_due`).
+  A write (POST, PUT, PATCH, DELETE) is never sent twice, a timeout is not
+  tried again, and a 503 with a Retry-After longer than 2 seconds is not
+  waited for. The pauses can be set or turned off with the client option and
+  `./gateway` option `readRetryDelaysMs` (`[]` turns them off).
+
 ## 0.33.0
 
 - New read tool `bills_due`: which bills fall due. It reads the open supplier

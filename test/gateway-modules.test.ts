@@ -60,6 +60,7 @@ function agreement(
       ? options.application
       : { appNumber: 1, requiredRoles: (options.roles ?? ['SuperUser']).map((name, index) => ({ roleNumber: index + 1, name })) };
   const gateway = createEconomicGateway({
+    readRetryDelaysMs: [],
     appSecretToken: 'app-secret-for-tests',
     policy: options.policy ?? { enableWrites: true, allowBooking: true },
     fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
@@ -379,6 +380,7 @@ describe('an agreement with the Project module', () => {
   it('answers as before when the read succeeds: the agreement is never asked', async () => {
     const paths: string[] = [];
     const gateway = createEconomicGateway({
+      readRetryDelaysMs: [],
       appSecretToken: 'app-secret-for-tests',
       fetchImpl: (async (input: string | URL | Request) => {
         paths.push(new URL(String(input)).pathname);
@@ -394,6 +396,7 @@ describe('an agreement with the Project module', () => {
   it('asks nothing about the agreement after a change that went through', async () => {
     const paths: string[] = [];
     const gateway = createEconomicGateway({
+      readRetryDelaysMs: [],
       appSecretToken: 'app-secret-for-tests',
       policy: { enableWrites: true },
       fetchImpl: (async (input: string | URL | Request) => {
