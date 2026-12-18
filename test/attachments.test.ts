@@ -133,7 +133,7 @@ describe('decodeFileInput', () => {
       return result.ok ? result.fileName : undefined;
     };
     expect(name('../../etc/billede.png')).toBe('billede.png');
-    expect(name('C:\\Users\\a\\billede.png')).toBe('billede.png');
+    expect(name('D:\\bilag\\billede.png')).toBe('billede.png');
     expect(name('bil\u0000lede\u202e.png')).toBe('billede.png');
     expect(name('..')).toBe('attachment.png');
     expect(name('')).toBe('attachment.png');
