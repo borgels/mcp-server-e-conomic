@@ -225,6 +225,23 @@ describe('get_document gives a link instead of the bytes', () => {
     expect(requests).toEqual(['/documentsapi/v4.0.2/AttachedDocuments/6001/pdf']);
   });
 
+  it('gives get_entity no link: a PDF address answers as base64, as before', async () => {
+    const { gateway, requests, asked } = fakeEconomic();
+    const result = await gateway.callTool('get_entity', { selfUrl: 'https://restapi.e-conomic.com/invoices/booked/70001/pdf' }, context);
+    expect(result.isError, result.content[0]?.text).toBeUndefined();
+    expect(result.structuredContent).toEqual({ contentType: 'application/pdf', sizeBytes: PDF_BYTES.byteLength, base64: PDF });
+    expect(asked).toEqual([]);
+    expect(requests.map(request => request.path)).toEqual(['/invoices/booked/70001/pdf']);
+  });
+
+  it('gives the content type of an opened file in lower case', async () => {
+    const { gateway } = fakeEconomic({
+      answer: request => (request.url.endsWith('/pdf') ? new Response(PDF_BYTES, { headers: { 'content-type': 'Application/PDF' } }) : undefined),
+    });
+    const opened = await gateway.openFile('get_document', { document: 'attached', number: '6001' }, context);
+    expect(opened.ok && opened.contentType).toBe('application/pdf');
+  });
+
   it('lists and reads records as before', async () => {
     const { gateway, asked } = fakeEconomic();
     expect((await gateway.callTool('get_document', { number: 6001 }, context)).isError).toBeUndefined();

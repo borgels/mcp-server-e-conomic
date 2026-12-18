@@ -3679,7 +3679,7 @@ export function createEconomicGateway(options: EconomicGatewayOptions = {}) {
           ok: true,
           body: opened.body,
           fileName,
-          contentType: opened.contentType === 'application/octet-stream' ? 'application/pdf' : opened.contentType,
+          contentType: opened.contentType.toLowerCase() === 'application/octet-stream' ? 'application/pdf' : opened.contentType.toLowerCase(),
           ...(opened.sizeBytes === undefined ? {} : { sizeBytes: opened.sizeBytes }),
         };
       } catch (error) {
@@ -3911,7 +3911,9 @@ async function readResult(
     : queryValue(input.query);
   if (target.pathTemplate.endsWith('/{number}/pdf')) {
     const document = linkedDocumentOf(target);
-    if (!links || !document) return pdfAsBase64(client, toolName, target);
+    // Only a tool that openFile opens gives a link (FILE_TOOLS); get_entity with a PDF address answers as before.
+    const linkable = Object.hasOwn(FILE_TOOLS, toolName) && document !== undefined && (FILE_TOOLS[toolName] ?? []).includes(document);
+    if (!links || !document || !linkable) return pdfAsBase64(client, toolName, target);
     const number = String(target.pathParams?.number ?? '').trim();
     if (!LINK_NUMBER.test(number)) return errorResult('A link to a PDF needs the record’s number as a whole number.');
     // The record is read first: no link is made for one that does not exist or cannot be read.
