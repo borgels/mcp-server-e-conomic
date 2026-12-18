@@ -888,7 +888,7 @@ Conditional booking (booking duty) — booking stays denied by default:
   CVR, agreement number, modules, settings — instead of the anonymous REST
   root document. Use it to confirm which agreement the server is connected to.
 
-## 0.34.0
+## Unreleased
 
 ## 0.5.0
 
