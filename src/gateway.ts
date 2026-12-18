@@ -720,45 +720,67 @@ const billsDueOutput = {
   additionalProperties: false,
 } satisfies GatewayJsonObject;
 
+/*
+ * Every field of a write tool's input has a short Danish `title`: a host shows it to the person on the card for the
+ * change (test/field-titles.test.ts). The descriptions stay English, for the AI; a field with fixed values (enum) says
+ * what each value means in its description.
+ */
+
+/** The Danish title of the date field of each sales document. */
+const SALES_DATE_TITLES = { Invoice: 'Fakturadato', Quote: 'Tilbudsdato', Order: 'Ordredato' } as const;
+
+/** The Danish titles of the date field of a draft quote or order being changed. */
+const DRAFT_DATE_TITLES = { quote: 'Tilbudsdato', order: 'Ordredato' } as const;
+
 /** The input of the tools that create a sales document draft (invoice, quote, order). */
 function salesDraftInput(noun: 'Invoice' | 'Quote' | 'Order') {
   return {
     type: 'object',
     required: ['customerNumber', 'lines'],
     properties: {
-      customerNumber: { type: 'number', description: 'e-conomic customer number the draft is for.' },
+      customerNumber: { type: 'number', title: 'Kundenummer', description: 'e-conomic customer number the draft is for.' },
       lines: {
         type: 'array',
+        title: 'Linjer',
         minItems: 1,
         description: `${noun} lines. e-conomic requires a product reference on each line.`,
         items: {
           type: 'object',
           required: ['productNumber', 'quantity'],
           properties: {
-            productNumber: { type: ['string', 'number'], description: 'e-conomic product number.' },
-            description: { type: 'string', description: 'Line text. Defaults to the product name.' },
-            quantity: { type: 'number' },
-            unitNetPrice: { type: 'number', description: 'Net unit price. Defaults to the product sales price when omitted.' },
+            productNumber: { type: ['string', 'number'], title: 'Varenummer', description: 'e-conomic product number.' },
+            description: { type: 'string', title: 'Tekst', description: 'Line text. Defaults to the product name.' },
+            quantity: { type: 'number', title: 'Antal', description: 'Quantity of the product.' },
+            unitNetPrice: {
+              type: 'number',
+              title: 'Stykpris ekskl. moms',
+              description: 'Net unit price. Defaults to the product sales price when omitted.',
+            },
           },
           additionalProperties: false,
         },
       },
-      date: { type: 'string', description: `${noun} date (ISO 8601 date). Defaults to today.` },
-      currency: { type: 'string', description: 'Currency code. Defaults to the customer currency.' },
-      paymentTermsNumber: { type: 'number', description: 'Defaults to the customer payment terms.' },
-      layoutNumber: { type: 'number', description: 'Defaults to the first available layout.' },
-      recipientName: { type: 'string', description: 'Defaults to the customer name.' },
-      vatZoneNumber: { type: 'number', description: 'Defaults to the customer VAT zone.' },
-      reference: { type: 'string', description: 'Optional free-text reference stored on the draft.' },
+      date: { type: 'string', title: SALES_DATE_TITLES[noun], description: `${noun} date (ISO 8601 date). Defaults to today.` },
+      currency: { type: 'string', title: 'Valuta', description: 'Currency code. Defaults to the customer currency.' },
+      paymentTermsNumber: { type: 'number', title: 'Betalingsbetingelse', description: 'Defaults to the customer payment terms.' },
+      layoutNumber: { type: 'number', title: 'Layout', description: 'Defaults to the first available layout.' },
+      recipientName: { type: 'string', title: 'Modtagerens navn', description: 'Defaults to the customer name.' },
+      vatZoneNumber: { type: 'number', title: 'Momszone', description: 'Defaults to the customer VAT zone.' },
+      reference: { type: 'string', title: 'Reference', description: 'Optional free-text reference stored on the draft.' },
       notes: {
         type: 'object',
+        title: 'Noter',
         properties: {
-          heading: { type: 'string' },
-          textLine1: { type: 'string' },
+          heading: { type: 'string', title: 'Overskrift' },
+          textLine1: { type: 'string', title: 'Tekstlinje' },
         },
         additionalProperties: false,
       },
-      idempotencyKey: { type: 'string', description: 'Optional idempotency key forwarded to e-conomic.' },
+      idempotencyKey: {
+        type: 'string',
+        title: 'Nøgle mod dobbeltoprettelse',
+        description: 'Optional idempotency key forwarded to e-conomic.',
+      },
     },
     additionalProperties: false,
   } satisfies GatewayJsonObject;
@@ -772,7 +794,12 @@ const createDraftOrderInput = salesDraftInput('Order');
 function updateSalesDraftInput(noun: 'quote' | 'order', field: 'quoteNumber' | 'orderNumber'): GatewayJsonObject {
   const date = { type: 'string', pattern: String.raw`^\d{4}-\d{2}-\d{2}$` };
   const draftNumber: GatewayJsonObject = {
-    [field]: { type: 'integer', minimum: 1, description: `The draft ${noun} to change (not sent, not archived).` },
+    [field]: {
+      type: 'integer',
+      title: noun === 'quote' ? 'Tilbudsnummer' : 'Ordrenummer',
+      minimum: 1,
+      description: `The draft ${noun} to change (not sent, not archived).`,
+    },
   };
   return {
     type: 'object',
@@ -781,33 +808,41 @@ function updateSalesDraftInput(noun: 'quote' | 'order', field: 'quoteNumber' | '
       ...draftNumber,
       customerNumber: {
         type: 'integer',
+        title: 'Kundenummer',
         minimum: 1,
         description:
           `Move the draft ${noun} to another customer. Without it the draft keeps its customer. A new customer also sets the recipient (name, VAT zone), currency and payment terms from that customer unless they are given, and removes the old customer's delivery address and contact.`,
       },
-      date: { ...date, description: `New ${noun} date (YYYY-MM-DD).` },
-      dueDate: { ...date, description: 'New due date (YYYY-MM-DD).' },
-      currency: { type: 'string', description: 'New currency code. A new currency (given, or from a new customer) needs exchangeRate.' },
+      date: { ...date, title: DRAFT_DATE_TITLES[noun], description: `New ${noun} date (YYYY-MM-DD).` },
+      dueDate: { ...date, title: 'Forfaldsdato', description: 'New due date (YYYY-MM-DD).' },
+      currency: {
+        type: 'string',
+        title: 'Valuta',
+        description: 'New currency code. A new currency (given, or from a new customer) needs exchangeRate.',
+      },
       exchangeRate: {
         type: 'number',
+        title: 'Valutakurs',
         exclusiveMinimum: 0,
         description:
           `What 100 units of the ${noun} currency cost in the agreement's base currency (100 when the ${noun} is in the base currency). Required when the currency changes; otherwise the draft keeps its rate unless this is given.`,
       },
-      paymentTermsNumber: { type: 'integer', minimum: 1, description: 'New payment terms.' },
-      recipientName: { type: 'string', maxLength: 250, description: 'New recipient name.' },
-      vatZoneNumber: { type: 'integer', minimum: 1, description: 'New VAT zone of the recipient.' },
-      reference: { type: 'string', maxLength: 250, description: `New free-text reference on the draft ${noun}.` },
+      paymentTermsNumber: { type: 'integer', title: 'Betalingsbetingelse', minimum: 1, description: 'New payment terms.' },
+      recipientName: { type: 'string', title: 'Modtagerens navn', maxLength: 250, description: 'New recipient name.' },
+      vatZoneNumber: { type: 'integer', title: 'Momszone', minimum: 1, description: 'New VAT zone of the recipient.' },
+      reference: { type: 'string', title: 'Reference', maxLength: 250, description: `New free-text reference on the draft ${noun}.` },
       notes: {
         type: 'object',
+        title: 'Noter',
         properties: {
-          heading: { type: 'string', maxLength: 250 },
-          textLine1: { type: 'string', maxLength: 1000 },
+          heading: { type: 'string', title: 'Overskrift', maxLength: 250 },
+          textLine1: { type: 'string', title: 'Tekstlinje', maxLength: 1000 },
         },
         additionalProperties: false,
       },
       lines: {
         type: 'array',
+        title: 'Linjer',
         minItems: 1,
         maxItems: 200,
         description: `The new lines; they replace all lines of the draft ${noun}. Same shape as create_draft_${noun}.`,
@@ -825,22 +860,24 @@ const updateDraftInvoiceInput = {
   type: 'object',
   required: ['draftInvoiceNumber'],
   properties: {
-    draftInvoiceNumber: { type: 'integer', minimum: 1, description: 'The draft invoice to change.' },
-    date: { type: 'string', pattern: String.raw`^\d{4}-\d{2}-\d{2}$`, description: 'New invoice date (YYYY-MM-DD).' },
-    dueDate: { type: 'string', pattern: String.raw`^\d{4}-\d{2}-\d{2}$`, description: 'New due date (YYYY-MM-DD).' },
-    paymentTermsNumber: { type: 'integer', minimum: 1, description: 'New payment terms.' },
-    layoutNumber: { type: 'integer', minimum: 1, description: 'New layout.' },
-    reference: { type: 'string', maxLength: 250, description: 'New free-text reference on the draft.' },
+    draftInvoiceNumber: { type: 'integer', title: 'Fakturakladde', minimum: 1, description: 'The draft invoice to change.' },
+    date: { type: 'string', title: 'Fakturadato', pattern: String.raw`^\d{4}-\d{2}-\d{2}$`, description: 'New invoice date (YYYY-MM-DD).' },
+    dueDate: { type: 'string', title: 'Forfaldsdato', pattern: String.raw`^\d{4}-\d{2}-\d{2}$`, description: 'New due date (YYYY-MM-DD).' },
+    paymentTermsNumber: { type: 'integer', title: 'Betalingsbetingelse', minimum: 1, description: 'New payment terms.' },
+    layoutNumber: { type: 'integer', title: 'Layout', minimum: 1, description: 'New layout.' },
+    reference: { type: 'string', title: 'Reference', maxLength: 250, description: 'New free-text reference on the draft.' },
     notes: {
       type: 'object',
+      title: 'Noter',
       properties: {
-        heading: { type: 'string', maxLength: 250 },
-        textLine1: { type: 'string', maxLength: 1000 },
+        heading: { type: 'string', title: 'Overskrift', maxLength: 250 },
+        textLine1: { type: 'string', title: 'Tekstlinje', maxLength: 1000 },
       },
       additionalProperties: false,
     },
     lines: {
       type: 'array',
+      title: 'Linjer',
       minItems: 1,
       maxItems: 200,
       description: 'The new lines; they replace all lines of the draft. Same shape as create_draft_invoice.',
@@ -854,21 +891,33 @@ const createCreditNoteDraftInput = {
   type: 'object',
   required: ['bookedInvoiceNumber'],
   properties: {
-    bookedInvoiceNumber: { type: 'integer', minimum: 1, description: 'The booked invoice to credit.' },
+    bookedInvoiceNumber: { type: 'integer', title: 'Fakturanummer', minimum: 1, description: 'The booked invoice to credit.' },
     lineNumbers: {
       type: 'array',
+      title: 'Linjenumre',
       minItems: 1,
       maxItems: 200,
       items: { type: 'integer', minimum: 1 },
       description: 'Credit only these lines of the invoice (their full quantity). Default: every line.',
     },
-    date: { type: 'string', pattern: String.raw`^\d{4}-\d{2}-\d{2}$`, description: 'Date of the credit note (YYYY-MM-DD). Default: today.' },
+    date: {
+      type: 'string',
+      title: 'Kreditnotadato',
+      pattern: String.raw`^\d{4}-\d{2}-\d{2}$`,
+      description: 'Date of the credit note (YYYY-MM-DD). Default: today.',
+    },
     dueDate: {
       type: 'string',
+      title: 'Forfaldsdato',
       pattern: String.raw`^\d{4}-\d{2}-\d{2}$`,
       description: 'Due date (YYYY-MM-DD), sent when the invoice\'s payment terms are of the type dueDate. Default: the date of the credit note.',
     },
-    reference: { type: 'string', maxLength: 250, description: 'Reference on the draft. Default: the number of the credited invoice.' },
+    reference: {
+      type: 'string',
+      title: 'Reference',
+      maxLength: 250,
+      description: 'Reference on the draft. Default: the number of the credited invoice.',
+    },
   },
   additionalProperties: false,
 } satisfies GatewayJsonObject;
@@ -877,9 +926,10 @@ const upgradeQuoteInput = {
   type: 'object',
   required: ['quoteNumber', 'to'],
   properties: {
-    quoteNumber: { type: 'integer', minimum: 1, description: 'The draft quote to upgrade.' },
+    quoteNumber: { type: 'integer', title: 'Tilbudsnummer', minimum: 1, description: 'The draft quote to upgrade.' },
     to: {
       type: 'string',
+      title: 'Lav om til',
       enum: ['order', 'draftInvoice'],
       description: 'order: a draft order. draftInvoice: a draft invoice (not booked, not sent).',
     },
@@ -891,7 +941,12 @@ const upgradeOrderInput = {
   type: 'object',
   required: ['orderNumber'],
   properties: {
-    orderNumber: { type: 'integer', minimum: 1, description: 'The draft order to turn into a draft invoice (not booked, not sent).' },
+    orderNumber: {
+      type: 'integer',
+      title: 'Ordrenummer',
+      minimum: 1,
+      description: 'The draft order to turn into a draft invoice (not booked, not sent).',
+    },
   },
   additionalProperties: false,
 } satisfies GatewayJsonObject;
@@ -901,21 +956,22 @@ const upsertCustomerInput = {
   properties: {
     customerNumber: {
       type: 'number',
+      title: 'Kundenummer',
       description: 'Existing customer number. When set, that customer is updated (read-merge-write); when omitted, a new customer is created.',
     },
-    name: { type: 'string', description: 'Customer name. Required when creating.' },
-    currency: { type: 'string', description: 'Currency code, e.g. DKK. Required when creating.' },
-    customerGroupNumber: { type: 'number', description: 'Customer group number. Required when creating.' },
-    paymentTermsNumber: { type: 'number', description: 'Payment terms number. Required when creating.' },
-    vatZoneNumber: { type: 'number', description: 'VAT zone number. Required when creating.' },
-    email: { type: 'string' },
-    address: { type: 'string' },
-    zip: { type: 'string' },
-    city: { type: 'string' },
-    country: { type: 'string' },
-    corporateIdentificationNumber: { type: 'string', description: 'Company registration number (e.g. CVR).' },
-    ean: { type: 'string', description: 'EAN/GLN location number for electronic invoicing.' },
-    telephoneAndFaxNumber: { type: 'string' },
+    name: { type: 'string', title: 'Navn', description: 'Customer name. Required when creating.' },
+    currency: { type: 'string', title: 'Valuta', description: 'Currency code, e.g. DKK. Required when creating.' },
+    customerGroupNumber: { type: 'number', title: 'Kundegruppe', description: 'Customer group number. Required when creating.' },
+    paymentTermsNumber: { type: 'number', title: 'Betalingsbetingelse', description: 'Payment terms number. Required when creating.' },
+    vatZoneNumber: { type: 'number', title: 'Momszone', description: 'VAT zone number. Required when creating.' },
+    email: { type: 'string', title: 'E-mail' },
+    address: { type: 'string', title: 'Adresse' },
+    zip: { type: 'string', title: 'Postnummer' },
+    city: { type: 'string', title: 'By' },
+    country: { type: 'string', title: 'Land' },
+    corporateIdentificationNumber: { type: 'string', title: 'CVR-nummer', description: 'Company registration number (e.g. CVR).' },
+    ean: { type: 'string', title: 'EAN-nummer', description: 'EAN/GLN location number for electronic invoicing.' },
+    telephoneAndFaxNumber: { type: 'string', title: 'Telefon' },
   },
   additionalProperties: false,
 } satisfies GatewayJsonObject;
@@ -926,16 +982,17 @@ const upsertProductInput = {
   properties: {
     productNumber: {
       type: ['string', 'number'],
+      title: 'Varenummer',
       description: 'Product number (the product key). Updates the product when it exists, creates it otherwise.',
     },
-    name: { type: 'string', description: 'Product name. Required when creating.' },
-    productGroupNumber: { type: 'number', description: 'Product group number. Required when creating.' },
-    salesPrice: { type: 'number', description: 'Net sales price.' },
-    costPrice: { type: 'number' },
-    recommendedPrice: { type: 'number' },
-    description: { type: 'string' },
-    unitNumber: { type: 'number', description: 'Unit number, see the units resource.' },
-    barred: { type: 'boolean', description: 'Bar the product from being used on new documents.' },
+    name: { type: 'string', title: 'Navn', description: 'Product name. Required when creating.' },
+    productGroupNumber: { type: 'number', title: 'Varegruppe', description: 'Product group number. Required when creating.' },
+    salesPrice: { type: 'number', title: 'Salgspris', description: 'Net sales price.' },
+    costPrice: { type: 'number', title: 'Kostpris' },
+    recommendedPrice: { type: 'number', title: 'Vejledende pris' },
+    description: { type: 'string', title: 'Beskrivelse' },
+    unitNumber: { type: 'number', title: 'Enhed', description: 'Unit number, see the units resource.' },
+    barred: { type: 'boolean', title: 'Spærret', description: 'Bar the product from being used on new documents.' },
   },
   additionalProperties: false,
 } satisfies GatewayJsonObject;
@@ -951,14 +1008,15 @@ const upsertProjectInput = {
   properties: {
     projectNumber: {
       type: 'number',
+      title: 'Projektnummer',
       description: 'Existing project number. When set, that project is updated (read-merge-write); when omitted, a new project is created.',
     },
-    name: { type: 'string', description: 'Project name. Required when creating.' },
-    projectGroupNumber: { type: 'number', description: 'Project group number. Required when creating.' },
-    customerNumber: { type: 'number', description: 'Customer number the project is for.' },
-    responsibleEmployeeNumber: { type: 'number', description: 'Responsible Projects employee number.' },
-    description: { type: 'string' },
-    barred: { type: 'boolean', description: 'Bar the project from new registrations.' },
+    name: { type: 'string', title: 'Navn', description: 'Project name. Required when creating.' },
+    projectGroupNumber: { type: 'number', title: 'Projektgruppe', description: 'Project group number. Required when creating.' },
+    customerNumber: { type: 'number', title: 'Kundenummer', description: 'Customer number the project is for.' },
+    responsibleEmployeeNumber: { type: 'number', title: 'Ansvarlig medarbejder', description: 'Responsible Projects employee number.' },
+    description: { type: 'string', title: 'Beskrivelse' },
+    barred: { type: 'boolean', title: 'Spærret', description: 'Bar the project from new registrations.' },
   },
   additionalProperties: false,
 } satisfies GatewayJsonObject;
@@ -969,12 +1027,12 @@ const updateTimeEntryInput = {
   type: 'object',
   required: ['timeEntryNumber'],
   properties: {
-    timeEntryNumber: { type: 'integer', minimum: 1, description: 'The time entry to change (not approved yet).' },
-    date: { type: 'string', pattern: ISO_DATE_PATTERN, description: 'New date (YYYY-MM-DD).' },
-    hours: { type: 'number', minimum: 0, maximum: 24, description: 'New number of hours.' },
-    activityNumber: { type: 'integer', minimum: 1, description: 'New activity.' },
-    projectNumber: { type: 'integer', minimum: 1, description: 'Move the entry to this project.' },
-    description: { type: 'string', maxLength: 250, description: 'New note.' },
+    timeEntryNumber: { type: 'integer', title: 'Tidsregistrering', minimum: 1, description: 'The time entry to change (not approved yet).' },
+    date: { type: 'string', title: 'Dato', pattern: ISO_DATE_PATTERN, description: 'New date (YYYY-MM-DD).' },
+    hours: { type: 'number', title: 'Timer', minimum: 0, maximum: 24, description: 'New number of hours.' },
+    activityNumber: { type: 'integer', title: 'Aktivitetsnummer', minimum: 1, description: 'New activity.' },
+    projectNumber: { type: 'integer', title: 'Projektnummer', minimum: 1, description: 'Move the entry to this project.' },
+    description: { type: 'string', title: 'Note', maxLength: 250, description: 'New note.' },
   },
   additionalProperties: false,
 } satisfies GatewayJsonObject;
@@ -983,12 +1041,12 @@ const createMileageEntryInput = {
   type: 'object',
   required: ['projectNumber', 'employeeNumber', 'date', 'distance'],
   properties: {
-    projectNumber: { type: 'integer', minimum: 1, description: 'Project the trip is registered on.' },
-    employeeNumber: { type: 'integer', minimum: 1, description: 'Projects employee who drove.' },
-    date: { type: 'string', pattern: ISO_DATE_PATTERN, description: 'Date of the trip (YYYY-MM-DD).' },
-    distance: { type: 'number', exclusiveMinimum: 0, maximum: 10000, description: 'Distance in kilometres.' },
-    from: { type: 'string', maxLength: 100, description: 'Where the trip started.' },
-    to: { type: 'string', maxLength: 100, description: 'Where the trip ended.' },
+    projectNumber: { type: 'integer', title: 'Projektnummer', minimum: 1, description: 'Project the trip is registered on.' },
+    employeeNumber: { type: 'integer', title: 'Medarbejdernummer', minimum: 1, description: 'Projects employee who drove.' },
+    date: { type: 'string', title: 'Dato', pattern: ISO_DATE_PATTERN, description: 'Date of the trip (YYYY-MM-DD).' },
+    distance: { type: 'number', title: 'Kilometer', exclusiveMinimum: 0, maximum: 10000, description: 'Distance in kilometres.' },
+    from: { type: 'string', title: 'Fra', maxLength: 100, description: 'Where the trip started.' },
+    to: { type: 'string', title: 'Til', maxLength: 100, description: 'Where the trip ended.' },
   },
   additionalProperties: false,
 } satisfies GatewayJsonObject;
@@ -999,6 +1057,7 @@ const approveTimeEntriesInput = {
   properties: {
     timeEntryNumbers: {
       type: 'array',
+      title: 'Tidsregistreringer',
       minItems: 1,
       maxItems: 100,
       items: { type: 'integer', minimum: 1 },
@@ -1012,12 +1071,12 @@ const createTimeEntryInput = {
   type: 'object',
   required: ['projectNumber', 'activityNumber', 'employeeNumber', 'date', 'hours'],
   properties: {
-    projectNumber: { type: 'number', description: 'Project number the time is registered on.' },
-    activityNumber: { type: 'number', description: 'Activity number the time is registered against.' },
-    employeeNumber: { type: 'number', description: 'Projects employee number the time belongs to.' },
-    date: { type: 'string', description: 'Registration date (ISO 8601 date).' },
-    hours: { type: 'number', description: 'Number of hours to register.' },
-    description: { type: 'string', description: 'Optional note stored on the registration.' },
+    projectNumber: { type: 'number', title: 'Projektnummer', description: 'Project number the time is registered on.' },
+    activityNumber: { type: 'number', title: 'Aktivitetsnummer', description: 'Activity number the time is registered against.' },
+    employeeNumber: { type: 'number', title: 'Medarbejdernummer', description: 'Projects employee number the time belongs to.' },
+    date: { type: 'string', title: 'Dato', description: 'Registration date (ISO 8601 date).' },
+    hours: { type: 'number', title: 'Timer', description: 'Number of hours to register.' },
+    description: { type: 'string', title: 'Note', description: 'Optional note stored on the registration.' },
   },
   additionalProperties: false,
 } satisfies GatewayJsonObject;
@@ -1030,20 +1089,21 @@ const upsertSupplierInput = {
   properties: {
     supplierNumber: {
       type: 'number',
+      title: 'Leverandørnummer',
       description: 'Existing supplier number. When set, that supplier is updated (read-merge-write); when omitted, a new supplier is created.',
     },
-    name: { type: 'string', description: 'Supplier name. Required when creating.' },
-    currency: { type: 'string', description: 'Currency code, e.g. DKK. Required when creating.' },
-    supplierGroupNumber: { type: 'number', description: 'Supplier group number. Required when creating.' },
-    paymentTermsNumber: { type: 'number', description: 'Payment terms number. Required when creating.' },
-    vatZoneNumber: { type: 'number', description: 'VAT zone number. Required when creating.' },
-    email: { type: 'string' },
-    address: { type: 'string' },
-    zip: { type: 'string' },
-    city: { type: 'string' },
-    country: { type: 'string' },
-    corporateIdentificationNumber: { type: 'string', description: 'Company registration number (e.g. CVR).' },
-    phone: { type: 'string' },
+    name: { type: 'string', title: 'Navn', description: 'Supplier name. Required when creating.' },
+    currency: { type: 'string', title: 'Valuta', description: 'Currency code, e.g. DKK. Required when creating.' },
+    supplierGroupNumber: { type: 'number', title: 'Leverandørgruppe', description: 'Supplier group number. Required when creating.' },
+    paymentTermsNumber: { type: 'number', title: 'Betalingsbetingelse', description: 'Payment terms number. Required when creating.' },
+    vatZoneNumber: { type: 'number', title: 'Momszone', description: 'VAT zone number. Required when creating.' },
+    email: { type: 'string', title: 'E-mail' },
+    address: { type: 'string', title: 'Adresse' },
+    zip: { type: 'string', title: 'Postnummer' },
+    city: { type: 'string', title: 'By' },
+    country: { type: 'string', title: 'Land' },
+    corporateIdentificationNumber: { type: 'string', title: 'CVR-nummer', description: 'Company registration number (e.g. CVR).' },
+    phone: { type: 'string', title: 'Telefon' },
   },
   additionalProperties: false,
 } satisfies GatewayJsonObject;
@@ -1055,10 +1115,11 @@ const upsertEmployeeInput = {
   properties: {
     employeeNumber: {
       type: 'number',
+      title: 'Medarbejdernummer',
       description: 'Existing employee number. When set, that employee is updated (read-merge-write); when omitted, a new employee is created.',
     },
-    name: { type: 'string', description: 'Employee name. Required when creating.' },
-    barred: { type: 'boolean', description: 'Bar the employee from new registrations.' },
+    name: { type: 'string', title: 'Navn', description: 'Employee name. Required when creating.' },
+    barred: { type: 'boolean', title: 'Spærret', description: 'Bar the employee from new registrations.' },
   },
   additionalProperties: false,
 } satisfies GatewayJsonObject;
@@ -1073,15 +1134,17 @@ const upsertAccountInput = {
   properties: {
     accountNumber: {
       type: 'number',
+      title: 'Kontonummer',
       description: 'Account number (the account key). Updates the account when it exists (read-merge-write), creates it otherwise.',
     },
-    name: { type: 'string', description: 'Account name. Required when creating.' },
+    name: { type: 'string', title: 'Navn', description: 'Account name. Required when creating.' },
     accountType: {
       type: 'string',
+      title: 'Kontotype',
       description: 'Account type, e.g. profitAndLoss, status, heading, headingStart, sumInterval, sumAlpha, totalFrom. Required when creating.',
     },
-    blockDirectEntries: { type: 'boolean', description: 'Block direct entries on the account.' },
-    vatCode: { type: 'string', description: 'Default VAT code for the account.' },
+    blockDirectEntries: { type: 'boolean', title: 'Spærret for direkte posteringer', description: 'Block direct entries on the account.' },
+    vatCode: { type: 'string', title: 'Momskode', description: 'Default VAT code for the account.' },
   },
   required: ['accountNumber'],
   additionalProperties: false,
@@ -1095,13 +1158,15 @@ const MAX_JOURNAL_LINES = 50;
 const ISO_DATE = String.raw`^\d{4}-\d{2}-\d{2}$`;
 
 const journalVoucherFields = {
-  journalNumber: { type: 'integer', minimum: 1, description: 'Journal (kassekladde) number.' },
+  journalNumber: { type: 'integer', title: 'Kassekladde', minimum: 1, description: 'Journal (kassekladde) number.' },
   accountingYear: {
     type: 'string',
+    title: 'Regnskabsår',
     description: 'Accounting year as e-conomic names it, e.g. 2026 or 2025/2026. Defaults to the year that contains the date.',
   },
   voucherNumber: {
     type: 'integer',
+    title: 'Bilagsnummer',
     minimum: 1,
     description: 'Voucher (bilag) number. Defaults to the next number in the journal.',
   },
@@ -1114,6 +1179,7 @@ const createJournalEntriesInput = {
     ...journalVoucherFields,
     entries: {
       type: 'array',
+      title: 'Linjer',
       minItems: 1,
       maxItems: MAX_JOURNAL_LINES,
       description: 'The voucher’s lines. Payments are registered with register_payment.',
@@ -1123,23 +1189,40 @@ const createJournalEntriesInput = {
         properties: {
           type: {
             type: 'string',
+            title: 'Linjetype',
             enum: ['financeVoucher', 'supplierInvoice'],
             description: 'financeVoucher: a ledger line (account against contra account). supplierInvoice: a purchase invoice from a supplier.',
           },
-          date: { type: 'string', pattern: ISO_DATE, description: 'Entry date (YYYY-MM-DD).' },
+          date: { type: 'string', title: 'Dato', pattern: ISO_DATE, description: 'Entry date (YYYY-MM-DD).' },
           amount: {
             type: 'number',
+            title: 'Beløb',
             description: 'Amount with at most two decimals. The sign decides debit or credit, as in the e-conomic journal.',
           },
-          text: { type: 'string', maxLength: 250, description: 'Entry text.' },
-          accountNumber: { type: 'integer', minimum: 1, description: 'Ledger account. Required for financeVoucher.' },
-          contraAccountNumber: { type: 'integer', minimum: 1, description: 'Contra ledger account, e.g. the bank account in the chart of accounts.' },
-          vatCode: { type: 'string', maxLength: 5, description: 'VAT code for the account.' },
-          contraVatCode: { type: 'string', maxLength: 5, description: 'VAT code for the contra account.' },
-          currency: { type: 'string', pattern: '^[A-Z]{3}$', description: 'ISO 4217 currency code in capitals, e.g. DKK. Defaults to the base currency.' },
-          supplierNumber: { type: 'integer', minimum: 1, description: 'Supplier. Required for supplierInvoice.' },
-          supplierInvoiceNumber: { type: 'string', maxLength: 30, description: 'The supplier’s invoice number (supplierInvoice).' },
-          dueDate: { type: 'string', pattern: ISO_DATE, description: 'Due date (supplierInvoice).' },
+          text: { type: 'string', title: 'Tekst', maxLength: 250, description: 'Entry text.' },
+          accountNumber: { type: 'integer', title: 'Konto', minimum: 1, description: 'Ledger account. Required for financeVoucher.' },
+          contraAccountNumber: {
+            type: 'integer',
+            title: 'Modkonto',
+            minimum: 1,
+            description: 'Contra ledger account, e.g. the bank account in the chart of accounts.',
+          },
+          vatCode: { type: 'string', title: 'Momskode', maxLength: 5, description: 'VAT code for the account.' },
+          contraVatCode: { type: 'string', title: 'Momskode på modkonto', maxLength: 5, description: 'VAT code for the contra account.' },
+          currency: {
+            type: 'string',
+            title: 'Valuta',
+            pattern: '^[A-Z]{3}$',
+            description: 'ISO 4217 currency code in capitals, e.g. DKK. Defaults to the base currency.',
+          },
+          supplierNumber: { type: 'integer', title: 'Leverandørnummer', minimum: 1, description: 'Supplier. Required for supplierInvoice.' },
+          supplierInvoiceNumber: {
+            type: 'string',
+            title: 'Leverandørens fakturanummer',
+            maxLength: 30,
+            description: 'The supplier’s invoice number (supplierInvoice).',
+          },
+          dueDate: { type: 'string', title: 'Forfaldsdato', pattern: ISO_DATE, description: 'Due date (supplierInvoice).' },
         },
         additionalProperties: false,
       },
@@ -1155,21 +1238,43 @@ const registerPaymentInput = {
     ...journalVoucherFields,
     kind: {
       type: 'string',
+      title: 'Betalingstype',
       enum: ['customerPayment', 'supplierPayment'],
       description: 'customerPayment: money received from a customer. supplierPayment: money paid to a supplier.',
     },
-    date: { type: 'string', pattern: ISO_DATE, description: 'Payment date (YYYY-MM-DD).' },
+    date: { type: 'string', title: 'Betalingsdato', pattern: ISO_DATE, description: 'Payment date (YYYY-MM-DD).' },
     amount: {
       type: 'number',
+      title: 'Beløb',
       description: 'Amount with at most two decimals. The sign decides debit or credit, as in the e-conomic journal.',
     },
-    customerNumber: { type: 'integer', minimum: 1, description: 'Customer who paid. Required for customerPayment.' },
-    customerInvoiceNumber: { type: 'integer', minimum: 1, description: 'The booked invoice the payment settles (customerPayment).' },
-    supplierNumber: { type: 'integer', minimum: 1, description: 'Supplier who is paid. Required for supplierPayment.' },
-    supplierInvoiceNumber: { type: 'string', maxLength: 30, description: 'The supplier’s invoice number the payment settles (supplierPayment).' },
-    contraAccountNumber: { type: 'integer', minimum: 1, description: 'Ledger account the money moves through, e.g. the bank account in the chart of accounts.' },
-    currency: { type: 'string', pattern: '^[A-Z]{3}$', description: 'ISO 4217 currency code in capitals, e.g. DKK. Defaults to the base currency.' },
-    text: { type: 'string', maxLength: 250, description: 'Entry text.' },
+    customerNumber: { type: 'integer', title: 'Kundenummer', minimum: 1, description: 'Customer who paid. Required for customerPayment.' },
+    customerInvoiceNumber: {
+      type: 'integer',
+      title: 'Fakturanummer',
+      minimum: 1,
+      description: 'The booked invoice the payment settles (customerPayment).',
+    },
+    supplierNumber: { type: 'integer', title: 'Leverandørnummer', minimum: 1, description: 'Supplier who is paid. Required for supplierPayment.' },
+    supplierInvoiceNumber: {
+      type: 'string',
+      title: 'Leverandørens fakturanummer',
+      maxLength: 30,
+      description: 'The supplier’s invoice number the payment settles (supplierPayment).',
+    },
+    contraAccountNumber: {
+      type: 'integer',
+      title: 'Modkonto',
+      minimum: 1,
+      description: 'Ledger account the money moves through, e.g. the bank account in the chart of accounts.',
+    },
+    currency: {
+      type: 'string',
+      title: 'Valuta',
+      pattern: '^[A-Z]{3}$',
+      description: 'ISO 4217 currency code in capitals, e.g. DKK. Defaults to the base currency.',
+    },
+    text: { type: 'string', title: 'Tekst', maxLength: 250, description: 'Entry text.' },
   },
   additionalProperties: false,
 } satisfies GatewayJsonObject;
@@ -1178,9 +1283,10 @@ const bookJournalEntriesInput = {
   type: 'object',
   required: ['journalNumber'],
   properties: {
-    journalNumber: { type: 'integer', minimum: 1, description: 'Journal (kassekladde) holding the draft entries.' },
+    journalNumber: { type: 'integer', title: 'Kassekladde', minimum: 1, description: 'Journal (kassekladde) holding the draft entries.' },
     entryNumbers: {
       type: 'array',
+      title: 'Linjenumre',
       minItems: 1,
       maxItems: 25,
       items: { type: 'integer', minimum: 1 },
@@ -1188,6 +1294,7 @@ const bookJournalEntriesInput = {
     },
     voucherNumbers: {
       type: 'array',
+      title: 'Bilagsnumre',
       minItems: 1,
       maxItems: 25,
       items: { type: 'integer', minimum: 1 },
@@ -1195,6 +1302,7 @@ const bookJournalEntriesInput = {
     },
     requireVoucher: {
       type: 'boolean',
+      title: 'Kræv vedhæftet bilag',
       description: 'Require an attached document on every voucher (default true). Set false for lines without a document, e.g. bank payments.',
     },
   },
@@ -1205,15 +1313,17 @@ const bookJournalInput = {
   type: 'object',
   required: ['journalNumber', 'entryCount'],
   properties: {
-    journalNumber: { type: 'integer', minimum: 1, description: 'Journal (kassekladde) whose draft entries are all booked.' },
+    journalNumber: { type: 'integer', title: 'Kassekladde', minimum: 1, description: 'Journal (kassekladde) whose draft entries are all booked.' },
     entryCount: {
       type: 'integer',
+      title: 'Antal linjer',
       minimum: 1,
       maximum: MAX_JOURNAL_BOOKING_ENTRIES,
       description: `How many draft entries the journal holds (read them first with accounting_entries, journals:draft-entries). Nothing is booked when the journal holds another number. At most ${MAX_JOURNAL_BOOKING_ENTRIES}.`,
     },
     requireVoucher: {
       type: 'boolean',
+      title: 'Kræv vedhæftet bilag',
       description: 'Require an attached document on every voucher (default true). Set false for lines without a document, e.g. bank payments.',
     },
   },
@@ -1224,8 +1334,8 @@ const deleteJournalEntryInput = {
   type: 'object',
   required: ['journalNumber', 'entryNumber'],
   properties: {
-    journalNumber: { type: 'integer', minimum: 1, description: 'Journal (kassekladde) holding the draft entry.' },
-    entryNumber: { type: 'integer', minimum: 1, description: 'The draft entry to delete (not booked).' },
+    journalNumber: { type: 'integer', title: 'Kassekladde', minimum: 1, description: 'Journal (kassekladde) holding the draft entry.' },
+    entryNumber: { type: 'integer', title: 'Linjenummer', minimum: 1, description: 'The draft entry to delete (not booked).' },
   },
   additionalProperties: false,
 } satisfies GatewayJsonObject;
@@ -1234,7 +1344,12 @@ const deleteDraftInvoiceInput = {
   type: 'object',
   required: ['draftInvoiceNumber'],
   properties: {
-    draftInvoiceNumber: { type: 'integer', minimum: 1, description: 'The draft invoice to delete (not booked, not sent).' },
+    draftInvoiceNumber: {
+      type: 'integer',
+      title: 'Fakturakladde',
+      minimum: 1,
+      description: 'The draft invoice to delete (not booked, not sent).',
+    },
   },
   additionalProperties: false,
 } satisfies GatewayJsonObject;
@@ -1243,7 +1358,7 @@ const deleteDraftQuoteInput = {
   type: 'object',
   required: ['quoteNumber'],
   properties: {
-    quoteNumber: { type: 'integer', minimum: 1, description: 'The draft quote to delete (not sent, not archived).' },
+    quoteNumber: { type: 'integer', title: 'Tilbudsnummer', minimum: 1, description: 'The draft quote to delete (not sent, not archived).' },
   },
   additionalProperties: false,
 } satisfies GatewayJsonObject;
@@ -1252,7 +1367,7 @@ const deleteDraftOrderInput = {
   type: 'object',
   required: ['orderNumber'],
   properties: {
-    orderNumber: { type: 'integer', minimum: 1, description: 'The draft order to delete (not sent, not archived).' },
+    orderNumber: { type: 'integer', title: 'Ordrenummer', minimum: 1, description: 'The draft order to delete (not sent, not archived).' },
   },
   additionalProperties: false,
 } satisfies GatewayJsonObject;
@@ -1261,7 +1376,12 @@ const deleteTimeEntryInput = {
   type: 'object',
   required: ['timeEntryNumber'],
   properties: {
-    timeEntryNumber: { type: 'integer', minimum: 1, description: 'The time entry to delete (not approved, not reconciled).' },
+    timeEntryNumber: {
+      type: 'integer',
+      title: 'Tidsregistrering',
+      minimum: 1,
+      description: 'The time entry to delete (not approved, not reconciled).',
+    },
   },
   additionalProperties: false,
 } satisfies GatewayJsonObject;
@@ -1270,7 +1390,7 @@ const bookInvoiceInput = {
   type: 'object',
   required: ['draftInvoiceNumber'],
   properties: {
-    draftInvoiceNumber: { type: 'integer', minimum: 1, description: 'The draft invoice to book.' },
+    draftInvoiceNumber: { type: 'integer', title: 'Fakturakladde', minimum: 1, description: 'The draft invoice to book.' },
   },
   additionalProperties: false,
 } satisfies GatewayJsonObject;
@@ -1281,6 +1401,7 @@ const matchOpenItemsInput = {
   properties: {
     entryIds: {
       type: 'array',
+      title: 'Posteringsnumre',
       minItems: 2,
       maxItems: 100,
       items: { type: 'integer', minimum: 1 },
@@ -1307,14 +1428,27 @@ const attachVoucherFileInput = {
   properties: {
     accountingYear: {
       type: 'string',
+      title: 'Regnskabsår',
       pattern: String.raw`^\d{4}(\/\d{4})?$`,
       description: 'Accounting year of the voucher as e-conomic names it, e.g. 2026 or 2025/2026.',
     },
-    voucherNumber: { type: 'integer', minimum: 1, maximum: 999999999, description: 'Voucher (bilag) number in a journal or among booked entries.' },
-    fileBase64: { type: 'string', description: 'The file, base64-encoded. PDF, JPEG or PNG, at most 9 MB.' },
-    contentType: { type: 'string', enum: Object.keys(ATTACHMENT_TYPES), description: 'The file type.' },
+    voucherNumber: {
+      type: 'integer',
+      title: 'Bilagsnummer',
+      minimum: 1,
+      maximum: 999999999,
+      description: 'Voucher (bilag) number in a journal or among booked entries.',
+    },
+    fileBase64: { type: 'string', title: 'Fil', description: 'The file, base64-encoded. PDF, JPEG or PNG, at most 9 MB.' },
+    contentType: {
+      type: 'string',
+      title: 'Filtype',
+      enum: Object.keys(ATTACHMENT_TYPES),
+      description: 'The file type. application/pdf: a PDF file. image/jpeg: a JPEG image. image/png: a PNG image.',
+    },
     onConflict: {
       type: 'string',
+      title: 'Hvis bilaget har en fil',
       enum: ['fail', 'merge'],
       description: 'When the voucher already has a document: fail (default) refuses, merge adds the file to it.',
     },
@@ -1392,16 +1526,21 @@ const setEntryDimensionsInput = {
   properties: {
     target: {
       type: 'string',
+      title: 'Sættes på',
       enum: ['draftEntry', 'salesDocumentLine'],
       description: 'draftEntry: a draft line in a journal (journalNumber, entryNumber). salesDocumentLine: a line of a draft invoice, order or quote (documentNumber, lineNumber).',
     },
-    journalNumber: { type: 'integer', minimum: 1, description: 'draftEntry: the journal.' },
-    entryNumber: { type: 'integer', minimum: 1, description: 'draftEntry: the draft entry.' },
-    documentNumber: { type: 'integer', minimum: 1, description: 'salesDocumentLine: the sales document.' },
-    lineNumber: { type: 'integer', minimum: 1, description: 'salesDocumentLine: the line.' },
-    dimensionNumber: { type: 'integer', minimum: 1, description: 'The dimension, e.g. 1 for department.' },
-    dimensionKey: { type: 'integer', minimum: 1, description: 'The value (or distribution) of the dimension.' },
-    isDistribution: { type: 'boolean', description: 'true when dimensionKey is a distribution, not a value (default false).' },
+    journalNumber: { type: 'integer', title: 'Kassekladde', minimum: 1, description: 'draftEntry: the journal.' },
+    entryNumber: { type: 'integer', title: 'Linjenummer i kassekladden', minimum: 1, description: 'draftEntry: the draft entry.' },
+    documentNumber: { type: 'integer', title: 'Dokumentnummer', minimum: 1, description: 'salesDocumentLine: the sales document.' },
+    lineNumber: { type: 'integer', title: 'Linjenummer på dokumentet', minimum: 1, description: 'salesDocumentLine: the line.' },
+    dimensionNumber: { type: 'integer', title: 'Dimension', minimum: 1, description: 'The dimension, e.g. 1 for department.' },
+    dimensionKey: { type: 'integer', title: 'Dimensionsværdi', minimum: 1, description: 'The value (or distribution) of the dimension.' },
+    isDistribution: {
+      type: 'boolean',
+      title: 'Fordeling',
+      description: 'true when dimensionKey is a distribution, not a value (default false).',
+    },
   },
   additionalProperties: false,
 } satisfies GatewayJsonObject;
@@ -1410,13 +1549,35 @@ const addSubscriberInput = {
   type: 'object',
   required: ['subscriptionNumber', 'customerNumber', 'startDate', 'endDate'],
   properties: {
-    subscriptionNumber: { type: 'integer', minimum: 1, description: 'The subscription.' },
-    customerNumber: { type: 'integer', minimum: 1, description: 'The customer who receives the invoices.' },
-    startDate: { type: 'string', pattern: String.raw`^\d{4}-\d{2}-\d{2}$`, description: 'First day invoiced (YYYY-MM-DD).' },
-    endDate: { type: 'string', pattern: String.raw`^\d{4}-\d{2}-\d{2}$`, description: 'Last day of the first period invoiced (YYYY-MM-DD).' },
-    expiryDate: { type: 'string', pattern: String.raw`^\d{4}-\d{2}-\d{2}$`, description: 'Optional last day the customer can be invoiced.' },
-    quantityFactor: { type: 'number', exclusiveMinimum: 0, maximum: 10000, description: 'Optional factor on the quantities of the subscription lines.' },
-    discountPercentage: { type: 'number', minimum: 0, maximum: 100, description: 'Optional discount in percent on the subscription lines.' },
+    subscriptionNumber: { type: 'integer', title: 'Abonnement', minimum: 1, description: 'The subscription.' },
+    customerNumber: { type: 'integer', title: 'Kundenummer', minimum: 1, description: 'The customer who receives the invoices.' },
+    startDate: { type: 'string', title: 'Startdato', pattern: String.raw`^\d{4}-\d{2}-\d{2}$`, description: 'First day invoiced (YYYY-MM-DD).' },
+    endDate: {
+      type: 'string',
+      title: 'Slutdato for første periode',
+      pattern: String.raw`^\d{4}-\d{2}-\d{2}$`,
+      description: 'Last day of the first period invoiced (YYYY-MM-DD).',
+    },
+    expiryDate: {
+      type: 'string',
+      title: 'Udløbsdato',
+      pattern: String.raw`^\d{4}-\d{2}-\d{2}$`,
+      description: 'Optional last day the customer can be invoiced.',
+    },
+    quantityFactor: {
+      type: 'number',
+      title: 'Antalsfaktor',
+      exclusiveMinimum: 0,
+      maximum: 10000,
+      description: 'Optional factor on the quantities of the subscription lines.',
+    },
+    discountPercentage: {
+      type: 'number',
+      title: 'Rabat i procent',
+      minimum: 0,
+      maximum: 100,
+      description: 'Optional discount in percent on the subscription lines.',
+    },
   },
   additionalProperties: false,
 } satisfies GatewayJsonObject;
@@ -1425,8 +1586,13 @@ const endSubscriberInput = {
   type: 'object',
   required: ['subscriberNumber', 'expiryDate'],
   properties: {
-    subscriberNumber: { type: 'integer', minimum: 1, description: 'The subscriber (read them with subscription_overview).' },
-    expiryDate: { type: 'string', pattern: String.raw`^\d{4}-\d{2}-\d{2}$`, description: 'Last day the customer can be invoiced (YYYY-MM-DD).' },
+    subscriberNumber: { type: 'integer', title: 'Abonnent', minimum: 1, description: 'The subscriber (read them with subscription_overview).' },
+    expiryDate: {
+      type: 'string',
+      title: 'Udløbsdato',
+      pattern: String.raw`^\d{4}-\d{2}-\d{2}$`,
+      description: 'Last day the customer can be invoiced (YYYY-MM-DD).',
+    },
   },
   additionalProperties: false,
 } satisfies GatewayJsonObject;
@@ -2550,6 +2716,7 @@ for (const { name, rowTool, title, does } of BATCH_TOOLS) {
       properties: {
         items: {
           type: 'array',
+          title: 'Rækker',
           minItems: 1,
           maxItems: MAX_BATCH_ITEMS,
           items: structuredClone(row.inputSchema),
