@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.34.0
 
 - Every field in the input schema of the write tools (create, change, delete,
   book, match, and the batch tools' rows) has a short Danish `title`, also
