@@ -1,6 +1,18 @@
 import { appRoleKey, economicAppRolesFor, type EconomicAppRole } from './economic/app-roles.js';
 import { batchChangedNothing, batchSummary, BatchRowNotSentError, BatchRowWriteError, MAX_BATCH_ITEMS, runBatch, type BatchOutcome } from './batch.js';
-import { EconomicClient, type EconomicBinaryBody, type EconomicRefusedRequest, type QueryValue } from './economic/client.js';
+import {
+  decodeFileInput,
+  FILE_LINK_REFUSED,
+  fileLinkIdsInForm,
+  fileReference,
+  isFileType,
+  safeFileName,
+  type FileLinkRequest,
+  type FileLinkResult,
+  type FileLinks,
+  type FileType,
+} from './attachments.js';
+import { EconomicClient, type EconomicBinaryBody, type EconomicRefusedRequest, type EconomicStreamBody, type QueryValue } from './economic/client.js';
 import {
   ECONOMIC_SERVICES,
   ENDPOINT_OPERATIONS,
@@ -78,7 +90,41 @@ export interface GatewayToolDefinition {
    * Absent on the tools that pass e-conomic's own records on as they are.
    */
   outputSchema?: GatewayJsonObject;
+  /** Present on a tool that puts a file into e-conomic only (see GatewayFileField). */
+  file?: GatewayFileField;
 }
+
+/**
+ * A tool that puts a file into e-conomic (src/attachments.ts). `field` is the input field that takes the file as
+ * standard base64, `nameField` and `typeField` (when present) the fields for its name and MIME type, all strings in
+ * the input schema. `maxBytes` is the largest file, decoded, and `types` the accepted types by short name (keys of
+ * FILE_TYPES: `pdf`, `jpeg`, `png`, ...). A host can fill the fields itself, for example with a file it copies from
+ * another system; the server checks the file again (decodeFileInput).
+ */
+export interface GatewayFileField {
+  readonly field: string;
+  readonly nameField?: string;
+  readonly typeField?: string;
+  readonly maxBytes: number;
+  readonly types: readonly string[];
+}
+
+/**
+ * An opened file (openFile), or the error result that stopped it. `body` streams the bytes from e-conomic as they
+ * arrive: nothing is kept. `fileName` is a fixed name of ours for the download.
+ */
+export type GatewayOpenedFile =
+  | { ok: true; body: ReadableStream<Uint8Array>; fileName: string; contentType: string; sizeBytes?: number }
+  | { ok: false; result: GatewayToolResult };
+
+export {
+  FILE_LINK_REFUSED,
+  FILE_LINKS_UNAVAILABLE,
+  type FileLinkRequest,
+  type FileLinkResult,
+  type FileLinks,
+  type FileReference as GatewayFileReference,
+} from './attachments.js';
 
 /**
  * Metadata about a failed call, on an error result whose cause is known: the HTTP status e-conomic answered with, and
@@ -160,6 +206,14 @@ export interface EconomicGatewayOptions {
    * throw). Applies in contract mode too.
    */
   policy?: EconomicHostPolicy;
+  /**
+   * Short-lived file links (src/attachments.ts). A tool that shows a file (get_document and document_inbox with
+   * `pdf: true`) calls it with the tool's name, the file's ids (`document` and `number`) and its name and type, and
+   * answers with the host's https link and its expiry instead of the bytes. When the link is opened, the host streams
+   * the file with `openFile` and the same tool and ids. Without a hook those tools answer with the PDF as base64 (at
+   * most 4 MB), as before.
+   */
+  fileLinks?: FileLinks;
 }
 
 /**
@@ -271,6 +325,8 @@ export interface GatewayToolCatalogEntry {
   readonly change?: EconomicChangeSpec;
   /** Present on a batch tool only (see EconomicBatch). */
   readonly batch?: EconomicBatch;
+  /** Present on a tool that puts a file into e-conomic only (see GatewayFileField). */
+  readonly file?: GatewayFileField;
 }
 
 /**
@@ -1411,20 +1467,29 @@ const matchOpenItemsInput = {
   additionalProperties: false,
 } satisfies GatewayJsonObject;
 
-// Attached documents (bilag): documentsapi POST /AttachedDocuments, multipart.
-// e-conomic accepts PDF, JPEG and PNG up to 9 MiB (x-max-file-upload-size-in-bytes).
+// Attached documents (bilag): documentsapi POST /AttachedDocuments, multipart. e-conomic accepts PDF, JPEG and PNG
+// up to 9 MiB (9437184 bytes: x-max-file-upload-size-in-bytes in the documents API's OpenAPI document). Files are checked
+// with decodeFileInput (src/attachments.ts): strict base64, the size before anything is decoded, the type by the
+// first bytes.
 const MAX_ATTACHMENT_BYTES = 9_437_184;
-const ATTACHMENT_TYPES = {
-  'application/pdf': { extension: 'pdf', magic: [0x25, 0x50, 0x44, 0x46] },
-  'image/jpeg': { extension: 'jpg', magic: [0xff, 0xd8, 0xff] },
-  'image/png': { extension: 'png', magic: [0x89, 0x50, 0x4e, 0x47] },
-} as const;
-/** The largest PDF get_document returns (base64 in the answer). */
+const ATTACHMENT_TYPES: readonly FileType[] = ['pdf', 'jpeg', 'png'];
+/** The file extension of each accepted type, for the fallback name. */
+const ATTACHMENT_EXTENSIONS: Readonly<Record<string, string>> = { 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png' };
+/** A draft invoice takes one PDF, appended to the invoice when it is sent (REST /invoices/drafts/{n}/attachment/file). */
+const INVOICE_ATTACHMENT_TYPES: readonly FileType[] = ['pdf'];
+/** The largest PDF get_document returns as base64, when the host gives no file links. */
 const MAX_PDF_BYTES = 4 * 1024 * 1024;
+
+const fileNameField = {
+  type: 'string',
+  title: 'Filnavn',
+  maxLength: 200,
+  description: 'Optional: the file name to give the file in e-conomic. Without it the file gets a plain name of its own.',
+} satisfies GatewayJsonObject;
 
 const attachVoucherFileInput = {
   type: 'object',
-  required: ['accountingYear', 'voucherNumber', 'fileBase64', 'contentType'],
+  required: ['accountingYear', 'voucherNumber', 'fileBase64'],
   properties: {
     accountingYear: {
       type: 'string',
@@ -1439,12 +1504,17 @@ const attachVoucherFileInput = {
       maximum: 999999999,
       description: 'Voucher (bilag) number in a journal or among booked entries.',
     },
-    fileBase64: { type: 'string', title: 'Fil', description: 'The file, base64-encoded. PDF, JPEG or PNG, at most 9 MB.' },
+    fileBase64: {
+      type: 'string',
+      title: 'Fil',
+      description: 'The file as standard base64 (padded, no white space). PDF, JPEG or PNG, at most 9 MB. The type is read from the file itself.',
+    },
+    fileName: fileNameField,
     contentType: {
       type: 'string',
       title: 'Filtype',
-      enum: Object.keys(ATTACHMENT_TYPES),
-      description: 'The file type. application/pdf: a PDF file. image/jpeg: a JPEG image. image/png: a PNG image.',
+      enum: ['application/pdf', 'image/jpeg', 'image/png'],
+      description: 'Optional: the file type, checked against the file. application/pdf: a PDF file. image/jpeg: a JPEG image. image/png: a PNG image.',
     },
     onConflict: {
       type: 'string',
@@ -1452,6 +1522,42 @@ const attachVoucherFileInput = {
       enum: ['fail', 'merge'],
       description: 'When the voucher already has a document: fail (default) refuses, merge adds the file to it.',
     },
+  },
+  additionalProperties: false,
+} satisfies GatewayJsonObject;
+
+const attachSalesInvoiceFileInput = {
+  type: 'object',
+  required: ['draftInvoiceNumber', 'fileBase64'],
+  properties: {
+    draftInvoiceNumber: {
+      type: 'integer',
+      title: 'Fakturakladde',
+      minimum: 1,
+      maximum: 999999999,
+      description: 'The number of the draft invoice (not booked, not sent).',
+    },
+    fileBase64: {
+      type: 'string',
+      title: 'Fil',
+      description: 'The PDF as standard base64 (padded, no white space), at most 9 MB.',
+    },
+    fileName: fileNameField,
+  },
+  additionalProperties: false,
+} satisfies GatewayJsonObject;
+
+const documentInboxInput = {
+  type: 'object',
+  properties: {
+    number: {
+      type: 'integer',
+      minimum: 1,
+      maximum: 999999999999,
+      description: 'Optional: the document number of one document in the inbox. Gives a link to its PDF.',
+    },
+    page: { type: 'integer', minimum: 0, maximum: 10000, description: 'Without number: the page to list, from 0 (default 0).' },
+    pageSize: { type: 'integer', minimum: 1, maximum: 100, description: 'Without number: documents per page (default 20, at most 100).' },
   },
   additionalProperties: false,
 } satisfies GatewayJsonObject;
@@ -2213,8 +2319,25 @@ const TOOL_SPECS: ToolSpec[] = [
   narrowReadTool(
     'get_document',
     'Get e-conomic documents and PDFs',
-    'List attached documents (bilag) with voucher number and accounting year (default), or read one by its document number. With number and pdf: true, return the PDF of an attached document, a booked invoice or a draft invoice as base64 (at most 4 MB).',
+    'List attached documents (bilag) with voucher number and accounting year (default), or read one by its document number. With number and pdf: true, give a short-lived link to the PDF of an attached document, a booked invoice or a draft invoice, which the person can open (where the host gives no links: the PDF as base64, at most 4 MB). Documents not yet on a voucher are listed by document_inbox.',
   ),
+  {
+    name: 'document_inbox',
+    title: 'List the e-conomic document inbox',
+    description:
+      'List the documents in e-conomic’s inbox: attached documents (bilag) not yet on a voucher (no voucher number), a page at a time (page, pageSize). With number: a short-lived link to that document’s PDF, which the person can open (where the host gives no links: the PDF as base64, at most 4 MB). Put a document on a voucher in e-conomic itself, or attach the file to a voucher with attach_voucher_file.',
+    riskLevel: 'read',
+    enabledByDefault: true,
+    inputSchema: documentInboxInput,
+    broad: false,
+    reads: [],
+    booking: false,
+    upstream: [
+      operation('read', 'GET', 'documents', 'AttachedDocuments', '/AttachedDocuments/paged'),
+      operation('read', 'GET', 'documents', 'AttachedDocuments', '/AttachedDocuments/{number}'),
+      operation('read', 'GET', 'documents', 'AttachedDocuments', '/AttachedDocuments/{number}/pdf'),
+    ],
+  },
   narrowReadTool(
     'accounting_entries',
     'Get e-conomic accounting entries',
@@ -2333,11 +2456,22 @@ const TOOL_SPECS: ToolSpec[] = [
   writeTool({
     name: 'attach_voucher_file',
     title: 'Attach a document to an e-conomic voucher',
-    description: `Attach a PDF, JPEG or PNG (at most 9 MB) to a voucher (bilag) of draft or booked entries, by voucher number and accounting year. When the voucher already has a document, the call fails unless onConflict is merge. Nothing is booked. ${WRITE_NOTE}`,
+    description: `Attach a PDF, JPEG or PNG (at most 9 MB) to a voucher (bilag) of draft or booked entries, by voucher number and accounting year. The type is read from the file itself. When the voucher already has a document, the call fails unless onConflict is merge. Nothing is booked, and no document is ever removed. ${WRITE_NOTE}`,
     inputSchema: attachVoucherFileInput,
+    file: { field: 'fileBase64', nameField: 'fileName', typeField: 'contentType', maxBytes: MAX_ATTACHMENT_BYTES, types: ATTACHMENT_TYPES },
     // The file and its name are never logged: only the voucher, the year and the type.
     change: change('create', 'attached-document', { voucherNumber: 'recordNumber', accountingYear: 'accountingYear', contentType: 'enum' }),
     upstream: [operation('write', 'POST', 'documents', 'AttachedDocuments', '/AttachedDocuments')],
+  }),
+  writeTool({
+    name: 'attach_sales_invoice_file',
+    title: 'Attach a PDF to an e-conomic draft invoice',
+    description: `Attach a PDF (at most 9 MB) to a draft invoice (not booked, not sent), by its number. e-conomic adds it after the invoice when the invoice is sent. The type is read from the file itself. Nothing is booked or sent. ${WRITE_NOTE}`,
+    inputSchema: attachSalesInvoiceFileInput,
+    file: { field: 'fileBase64', nameField: 'fileName', maxBytes: MAX_ATTACHMENT_BYTES, types: INVOICE_ATTACHMENT_TYPES },
+    // The file and its name are never logged: only the draft invoice.
+    change: change('create', 'invoice-attachment', { draftInvoiceNumber: 'recordNumber' }),
+    upstream: [operation('write', 'POST', 'rest', 'invoices/drafts', '/invoices/drafts/{number}/attachment/file')],
   }),
   writeTool({
     name: 'set_entry_dimensions',
@@ -2752,6 +2886,35 @@ function batchOfSpec(spec: ToolSpec): EconomicBatch | undefined {
 
 export { GATEWAY_DELETABLE, GATEWAY_FENCE, fenceRule, type FenceRule } from './economic/fence.js';
 
+/**
+ * The `file` mark of a tool that puts a file into e-conomic, checked: a positive size, known types, and fields that
+ * are strings in the input schema. A copy, so a host cannot change the tool's own rules.
+ */
+function fileMark(spec: ToolSpec): GatewayFileField {
+  const file = spec.file as GatewayFileField;
+  if (!Number.isSafeInteger(file.maxBytes) || file.maxBytes < 1) {
+    throw new Error(`${spec.name}: file.maxBytes must be a positive whole number of bytes.`);
+  }
+  if (file.types.length === 0 || !file.types.every(isFileType)) {
+    throw new Error(`${spec.name}: file.types must name at least one type of FILE_TYPES.`);
+  }
+  const properties = (spec.inputSchema.properties ?? {}) as Record<string, GatewayJsonValue>;
+  for (const field of [file.field, file.nameField, file.typeField]) {
+    if (field === undefined) continue;
+    const property = properties[field];
+    if (!property || typeof property !== 'object' || Array.isArray(property) || property.type !== 'string') {
+      throw new Error(`${spec.name}: the file field ${field} must be a string in the input schema.`);
+    }
+  }
+  return {
+    field: file.field,
+    ...(file.nameField === undefined ? {} : { nameField: file.nameField }),
+    ...(file.typeField === undefined ? {} : { typeField: file.typeField }),
+    maxBytes: file.maxBytes,
+    types: [...file.types],
+  };
+}
+
 export const economicGatewayTools: GatewayToolDefinition[] = TOOL_SPECS.map(spec => ({
   name: spec.name,
   title: spec.title,
@@ -2760,6 +2923,7 @@ export const economicGatewayTools: GatewayToolDefinition[] = TOOL_SPECS.map(spec
   enabledByDefault: spec.enabledByDefault,
   inputSchema: structuredClone(spec.inputSchema),
   ...(spec.outputSchema ? { outputSchema: structuredClone(spec.outputSchema) } : {}),
+  ...(spec.file ? { file: fileMark(spec) } : {}),
 }));
 
 function deepFreeze<T>(value: T): T {
@@ -2797,6 +2961,7 @@ export const economicToolCatalog: readonly GatewayToolCatalogEntry[] = deepFreez
       booking: spec.booking,
       ...(spec.change ? { change: { ...spec.change, logFields: spec.change.logFields.map(field => ({ ...field })) } } : {}),
       ...(spec.batch ? { batch: batchOfSpec(spec) } : {}),
+      ...(spec.file ? { file: fileMark(spec) } : {}),
     };
     return entry;
   }),
@@ -2898,6 +3063,16 @@ export function resolveEconomicReadTarget(
     const checked = billsArgs(input, todayInDenmark());
     if ('error' in checked) return refuse(checked.error);
     return { ok: true, target: { serviceId: 'booked-entries', resource: 'booked-entries', method: 'GET', pathTemplate: '/booked-entries' } };
+  }
+  if (spec.name === 'document_inbox') {
+    const checked = inboxArgs(input);
+    if ('error' in checked) return refuse(checked.error);
+    return {
+      ok: true,
+      target: checked.number === undefined
+        ? { serviceId: 'documents', resource: 'AttachedDocuments', method: 'GET', pathTemplate: '/AttachedDocuments/paged' }
+        : { serviceId: 'documents', resource: 'AttachedDocuments', method: 'GET', pathTemplate: '/AttachedDocuments/{number}', pathParams: { number: checked.number } },
+    };
   }
 
   const serviceId = optionalString(input, 'serviceId');
@@ -3282,6 +3457,9 @@ export function createEconomicGateway(options: EconomicGatewayOptions = {}) {
   if (options.agreementGrantToken !== undefined && !nonEmptyString(options.agreementGrantToken)) {
     throw new Error('createEconomicGateway: agreementGrantToken must be a non-empty string when given.');
   }
+  if (options.fileLinks !== undefined && typeof options.fileLinks !== 'function') {
+    throw new Error('createEconomicGateway: fileLinks must be a function when given.');
+  }
 
   const redactor = new SecretRedactor();
   redactor.add(appSecretToken);
@@ -3323,6 +3501,7 @@ export function createEconomicGateway(options: EconomicGatewayOptions = {}) {
       if (!contractMode) {
         callRedactor.add(callGrantToken(context, options.agreementGrantToken));
       }
+      const links = options.fileLinks ? callFileLinks(options.fileLinks, callRedactor) : undefined;
       let result: GatewayToolResult;
       try {
         result = await (async (): Promise<GatewayToolResult> => {
@@ -3428,7 +3607,7 @@ export function createEconomicGateway(options: EconomicGatewayOptions = {}) {
               return { client: probeClient, reached: () => reached };
             };
             const answered = target
-              ? await readResult(client, spec.name, target, args)
+              ? await readResult(client, spec.name, target, args, links)
               : spec.batch
                 ? await batchWriteResult(client, probe, spec, args, writePolicy, callRedactor)
                 : await writeResult(client, spec.name, args, writePolicy);
@@ -3446,7 +3625,237 @@ export function createEconomicGateway(options: EconomicGatewayOptions = {}) {
       // reaches the caller. The failure metadata is checked last, against the same redactor.
       return withFailureInForm(redactResult(result, callRedactor), callRedactor);
     },
+    /**
+     * Open a PDF as a stream, for a link made through `fileLinks`: the tool and the ids the host got in its hook. The
+     * tool must be offered on this instance, and the ids must be the ones the tool gives (`document` and `number`).
+     * The bytes go from e-conomic to the caller as they arrive; nothing is kept. An error result is redacted and in
+     * the same form as callTool's.
+     */
+    async openFile(toolName: string, ids: Record<string, string>, context?: GatewayCallContext): Promise<GatewayOpenedFile> {
+      const callRedactor = redactor.fork();
+      if (!contractMode) {
+        callRedactor.add(callGrantToken(context, options.agreementGrantToken));
+      }
+      const refused = (result: GatewayToolResult): GatewayOpenedFile => ({
+        ok: false,
+        result: withFailureInForm(redactResult(result, callRedactor), callRedactor),
+      });
+      try {
+        const name = typeof toolName === 'string' ? toolName : '';
+        const documents = Object.hasOwn(FILE_TOOLS, name) ? FILE_TOOLS[name] : undefined;
+        if (!documents) return refused(errorResult('openFile: the tool does not show files.'));
+        const hostRefused = hostRefusal(hostPolicy, name);
+        if (hostRefused) return refused(errorResult(hostRefused));
+        const file = linkedFileOf(ids, documents);
+        if (!file) return refused(errorResult('Invalid input for openFile: the ids the tool gave to fileLinks are required.'));
+        const fileName = linkedFileName(file.document, file.number);
+        if (contractMode) {
+          const bytes = new Uint8Array(Buffer.from(CONTRACT_PDF_BASE64, 'base64'));
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(bytes);
+              controller.close();
+            },
+          });
+          return { ok: true, body, fileName, contentType: 'application/pdf', sizeBytes: bytes.byteLength };
+        }
+        const grant = callGrantToken(context, options.agreementGrantToken);
+        if (!grant) {
+          return refused(errorResult(
+            'Missing e-conomic agreement grant token: pass credentials.agreementGrantToken in the call context or agreementGrantToken in the gateway options.',
+          ));
+        }
+        callRedactor.add(grant);
+        const client = new EconomicClient({ ...clientOptions, agreementGrantToken: grant, redactor: callRedactor });
+        const source = LINKED_DOCUMENTS[file.document];
+        const opened = (await callEndpoint(client, {
+          serviceId: source.serviceId,
+          method: 'GET',
+          pathTemplate: `/${source.resource}/{number}/pdf`,
+          pathParams: { number: file.number },
+          stream: true,
+        })) as EconomicStreamBody;
+        return {
+          ok: true,
+          body: opened.body,
+          fileName,
+          contentType: opened.contentType === 'application/octet-stream' ? 'application/pdf' : opened.contentType,
+          ...(opened.sizeBytes === undefined ? {} : { sizeBytes: opened.sizeBytes }),
+        };
+      } catch (error) {
+        return refused(errorResult(formatUnknownError(error, callRedactor), failureMetadata(error)));
+      }
+    },
   };
+}
+
+/** The PDFs a tool links to, by the `document` id of the link: where e-conomic keeps them, and the download name. */
+const LINKED_DOCUMENTS = {
+  attached: { serviceId: 'documents', resource: 'AttachedDocuments', name: 'bilag' },
+  'booked-invoice': { serviceId: 'rest', resource: 'invoices/booked', name: 'faktura' },
+  'draft-invoice': { serviceId: 'rest', resource: 'invoices/drafts', name: 'fakturakladde' },
+} as const;
+type LinkedDocument = keyof typeof LINKED_DOCUMENTS;
+
+/** The tools that give links to files, and the documents each may open. */
+const FILE_TOOLS: Readonly<Record<string, readonly LinkedDocument[]>> = {
+  get_document: ['attached', 'booked-invoice', 'draft-invoice'],
+  document_inbox: ['attached'],
+};
+
+/** The contract-mode PDF (a header line only). */
+const CONTRACT_PDF_BASE64 = 'JVBERi0xLjcK';
+
+/** A document number in a link: a whole number, digits only. */
+const LINK_NUMBER = /^[1-9]\d{0,14}$/;
+
+/** The linked document a read target names (a `/{number}/pdf` target), or undefined. */
+function linkedDocumentOf(target: EconomicReadTarget): LinkedDocument | undefined {
+  return (Object.keys(LINKED_DOCUMENTS) as LinkedDocument[]).find(
+    document => LINKED_DOCUMENTS[document].serviceId === target.serviceId && LINKED_DOCUMENTS[document].resource === target.resource,
+  );
+}
+
+/** The ids of a link as openFile gets them, when they are exactly a document the tool may open and its number. */
+function linkedFileOf(ids: unknown, documents: readonly LinkedDocument[]): { document: LinkedDocument; number: string } | undefined {
+  const checked = fileLinkIdsInForm(ids);
+  if (!checked || Object.keys(checked).length !== 2) return undefined;
+  const { document, number } = checked;
+  if (document === undefined || number === undefined || !LINK_NUMBER.test(number)) return undefined;
+  if (!(documents as readonly string[]).includes(document)) return undefined;
+  return { document: document as LinkedDocument, number };
+}
+
+/** The download name of a linked PDF: fixed words and the number, never a value from e-conomic. */
+function linkedFileName(document: LinkedDocument, number: string): string {
+  return `${LINKED_DOCUMENTS[document].name}-${number}.pdf`;
+}
+
+/** A host's fileLinks for one call. The host's answer is reduced to its url and expiry. */
+type CallFileLinks = (file: FileLinkRequest) => Promise<FileLinkResult>;
+
+/**
+ * The host's fileLinks for one call: the ids are checked (1 to 8 short, plain values) and the name made safe, a
+ * request that holds a credential is never sent, and an error from the host becomes our fixed text.
+ */
+function callFileLinks(host: FileLinks, redactor: SecretRedactor): CallFileLinks {
+  return async file => {
+    const ids = fileLinkIdsInForm(file.ids);
+    if (!ids) throw new Error('The file cannot be linked: its ids are not short, plain values.');
+    const request: FileLinkRequest = {
+      tool: file.tool,
+      ids,
+      fileName: safeFileName(file.fileName),
+      contentType: file.contentType,
+      ...(file.sizeBytes === undefined ? {} : { sizeBytes: file.sizeBytes }),
+    };
+    if (redactor.holdsSecret(JSON.stringify(request))) throw new Error('The file cannot be linked: its details hold a credential.');
+    let link: FileLinkResult;
+    try {
+      link = await host({ ...request, ids: { ...ids } });
+    } catch {
+      throw new Error(FILE_LINK_REFUSED);
+    }
+    if (!link || typeof link.url !== 'string' || typeof link.expiresAt !== 'string') throw new Error(FILE_LINK_REFUSED);
+    return { url: link.url, expiresAt: link.expiresAt };
+  };
+}
+
+/**
+ * The PDF of one record as a link (`fileLinks`). The caller reads the record first, so a link is never made for a
+ * record that does not exist or cannot be read. The answer is the file's name and type and the host's link, never
+ * its bytes.
+ */
+async function documentLink(
+  toolName: string,
+  document: LinkedDocument,
+  number: string,
+  links: CallFileLinks,
+): Promise<GatewayToolResult> {
+  const fileName = linkedFileName(document, number);
+  const link = await links({ tool: toolName, ids: { document, number }, fileName, contentType: 'application/pdf' });
+  const reference = fileReference({ fileName, contentType: 'application/pdf' }, link);
+  return jsonResult(
+    `${toolName}: a link to the PDF of ${document === 'attached' ? 'attached document' : document === 'booked-invoice' ? 'booked invoice' : 'draft invoice'} ${number} (${fileName}). The person opens it in the browser; it works until ${reference.expiresAt}.`,
+    reference,
+  );
+}
+
+/** The PDF of one record as base64 in the answer, at most MAX_PDF_BYTES: for a host that gives no file links. */
+async function pdfAsBase64(client: EconomicClient, toolName: string, target: EconomicReadTarget): Promise<GatewayToolResult> {
+  const file = (await callEndpoint(client, {
+    serviceId: target.serviceId,
+    method: 'GET',
+    pathTemplate: target.pathTemplate,
+    pathParams: target.pathParams ? { ...target.pathParams } : undefined,
+    binary: { maxBytes: MAX_PDF_BYTES },
+  })) as EconomicBinaryBody;
+  const kb = Math.max(1, Math.round(file.bytes.byteLength / 1024));
+  return jsonResult(`${toolName}: PDF of one record from ${target.serviceId}:${target.resource} (${kb} KB).`, {
+    contentType: file.contentType,
+    sizeBytes: file.bytes.byteLength,
+    base64: Buffer.from(file.bytes).toString('base64'),
+  });
+}
+
+/** document_inbox's input, checked: a document number, or a page of the list. */
+function inboxArgs(input: GatewayJsonObject): { number?: number; page: number; pageSize: number } | { error: string } {
+  const whole = (value: GatewayJsonValue | undefined, min: number, max: number): number | undefined | null =>
+    value === undefined ? undefined : typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max ? value : null;
+  const number = whole(input.number, 1, 999999999999);
+  const page = whole(input.page, 0, 10000);
+  const pageSize = whole(input.pageSize, 1, 100);
+  if (number === null) return { error: 'number must be a document number (a positive whole number).' };
+  if (page === null) return { error: 'page must be a whole number from 0 to 10000.' };
+  if (pageSize === null) return { error: 'pageSize must be a whole number from 1 to 100.' };
+  if (number !== undefined && (page !== undefined || pageSize !== undefined)) {
+    return { error: 'Give number for one document, or page and pageSize for the list, not both.' };
+  }
+  return { ...(number === undefined ? {} : { number }), page: page ?? 0, pageSize: pageSize ?? 20 };
+}
+
+/** The filter of the inbox: attached documents with no voucher number. */
+const INBOX_FILTER = 'voucherNumber$eq:$null:';
+
+/**
+ * document_inbox: a page of the documents without a voucher number, or one of them as a link (as base64 where the
+ * host gives no links). One document is read first, and one that is on a voucher is refused: it is not in the inbox.
+ */
+async function documentInbox(
+  client: EconomicClient,
+  target: EconomicReadTarget,
+  input: GatewayJsonObject,
+  links: CallFileLinks | undefined,
+): Promise<GatewayToolResult> {
+  const args = inboxArgs(input);
+  if ('error' in args) return errorResult(args.error);
+  if (args.number === undefined) {
+    const data = await callEndpoint(client, {
+      serviceId: 'documents',
+      method: 'GET',
+      pathTemplate: '/AttachedDocuments/paged',
+      query: { filter: INBOX_FILTER, skipPages: args.page, pageSize: args.pageSize },
+    });
+    const source = asObject(data);
+    const items = Array.isArray(data) ? data : Array.isArray(source.items) ? source.items : Array.isArray(source.collection) ? source.collection : [];
+    return jsonResult(
+      `document_inbox: ${items.length} document(s) without a voucher number on page ${args.page} (${args.pageSize} per page).`,
+      data,
+    );
+  }
+  const number = String(args.number);
+  const record = asObject(await callEndpoint(client, {
+    serviceId: 'documents',
+    method: 'GET',
+    pathTemplate: '/AttachedDocuments/{number}',
+    pathParams: { number },
+  }));
+  const voucher = record.voucherNumber;
+  if (typeof voucher === 'number' || (typeof voucher === 'string' && voucher.trim() !== '')) {
+    return errorResult(`Document ${number} is on a voucher, so it is not in the inbox. Read it with get_document.`);
+  }
+  if (links) return documentLink('document_inbox', 'attached', number, links);
+  return pdfAsBase64(client, 'document_inbox', { ...target, pathTemplate: '/AttachedDocuments/{number}/pdf', pathParams: { number } });
 }
 
 /** A credential value; blank or whitespace-only counts as missing. */
@@ -3470,7 +3879,11 @@ async function readResult(
   toolName: string,
   target: EconomicReadTarget,
   input: GatewayJsonObject,
+  links: CallFileLinks | undefined,
 ): Promise<GatewayToolResult> {
+  if (toolName === 'document_inbox') {
+    return documentInbox(client, target, input, links);
+  }
   if (toolName === 'check_connection') {
     await client.rest('/self');
     return jsonResult('e-conomic connection is available.', { connected: true });
@@ -3497,19 +3910,18 @@ async function readResult(
     ? resolveSelfUrl(selfUrl, queryValue(input.query)).query
     : queryValue(input.query);
   if (target.pathTemplate.endsWith('/{number}/pdf')) {
-    const file = (await callEndpoint(client, {
+    const document = linkedDocumentOf(target);
+    if (!links || !document) return pdfAsBase64(client, toolName, target);
+    const number = String(target.pathParams?.number ?? '').trim();
+    if (!LINK_NUMBER.test(number)) return errorResult('A link to a PDF needs the record’s number as a whole number.');
+    // The record is read first: no link is made for one that does not exist or cannot be read.
+    await callEndpoint(client, {
       serviceId: target.serviceId,
       method: 'GET',
-      pathTemplate: target.pathTemplate,
-      pathParams: target.pathParams ? { ...target.pathParams } : undefined,
-      binary: { maxBytes: MAX_PDF_BYTES },
-    })) as EconomicBinaryBody;
-    const kb = Math.max(1, Math.round(file.bytes.byteLength / 1024));
-    return jsonResult(`${toolName}: PDF of one record from ${target.serviceId}:${target.resource} (${kb} KB).`, {
-      contentType: file.contentType,
-      sizeBytes: file.bytes.byteLength,
-      base64: Buffer.from(file.bytes).toString('base64'),
+      pathTemplate: `/${target.resource}/{number}`,
+      pathParams: { number },
     });
+    return documentLink(toolName, document, number, links);
   }
   const data = await callEndpoint(client, {
     serviceId: target.serviceId,
@@ -3669,6 +4081,8 @@ async function writeResult(
       return createCreditNoteDraft(client, input, writePolicy);
     case 'attach_voucher_file':
       return attachVoucherFile(client, input, writePolicy);
+    case 'attach_sales_invoice_file':
+      return attachSalesInvoiceFile(client, input, writePolicy);
     case 'set_entry_dimensions':
       return setEntryDimensions(client, input, writePolicy);
     case 'add_subscriber':
@@ -4926,19 +5340,12 @@ async function billsDueResult(client: EconomicClient, input: GatewayJsonObject):
   );
 }
 
-/** Strict base64: canonical (no whitespace, correct padding and padding bits), decoded. */
-function decodeBase64Strict(value: string): Uint8Array | undefined {
-  if (value.length === 0 || value.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) return undefined;
-  const bytes = Buffer.from(value, 'base64');
-  return bytes.toString('base64') === value ? new Uint8Array(bytes) : undefined;
-}
-
 /** A multipart/form-data body with text fields and one file. */
 function multipartBody(
   fields: Record<string, string>,
   file: { field: string; name: string; contentType: string; bytes: Uint8Array },
 ): { body: Uint8Array; contentType: string } {
-  const boundary = `----letmcpGateway${crypto.randomUUID().replace(/-/g, '')}`;
+  const boundary = `----economicGateway${crypto.randomUUID().replace(/-/g, '')}`;
   const encoder = new TextEncoder();
   const parts: Uint8Array[] = [];
   for (const [name, value] of Object.entries(fields)) {
@@ -4955,9 +5362,46 @@ function multipartBody(
 }
 
 /**
- * Attaches a file to a voucher (documentsapi POST /AttachedDocuments). The
- * file is checked (type by its first bytes, size) before anything is sent; it
- * is never logged or echoed.
+ * The file of an attach tool, checked with decodeFileInput (src/attachments.ts): strict base64, the size before
+ * anything is decoded, the type by the first bytes, and a given contentType that names the same type. The messages
+ * are our own and never repeat the file, its name or its type.
+ */
+function attachedFile(
+  input: GatewayJsonObject,
+  types: readonly FileType[],
+): { ok: true; bytes: Uint8Array; contentType: string } | { ok: false; result: GatewayToolResult } {
+  if (input.fileName !== undefined && typeof input.fileName !== 'string') {
+    return { ok: false, result: errorResult('fileName must be text.') };
+  }
+  if (input.contentType !== undefined && typeof input.contentType !== 'string') {
+    return { ok: false, result: errorResult('contentType must be text.') };
+  }
+  const file = decodeFileInput(
+    {
+      fileName: '',
+      contentBase64: typeof input.fileBase64 === 'string' ? input.fileBase64 : '',
+      ...(typeof input.contentType === 'string' ? { contentType: input.contentType } : {}),
+    },
+    { maxBytes: MAX_ATTACHMENT_BYTES, types },
+  );
+  if (!file.ok) return { ok: false, result: errorResult(file.message.replace('contentBase64', 'fileBase64')) };
+  return { ok: true, bytes: file.bytes, contentType: file.contentType };
+}
+
+/**
+ * The name a file is sent to e-conomic with: the given name made safe (no path, no control characters, no quotes),
+ * or the fallback, and always with the extension of its type, so e-conomic reads the file as what it is.
+ */
+function uploadName(given: GatewayJsonValue | undefined, fallback: string, contentType: string): string {
+  const extension = ATTACHMENT_EXTENSIONS[contentType] ?? 'pdf';
+  const name = (typeof given === 'string' ? safeFileName(given, fallback) : fallback).replace(/["\\]/g, '_');
+  const known = extension === 'jpg' ? ['.jpg', '.jpeg'] : [`.${extension}`];
+  return known.some(ending => name.toLowerCase().endsWith(ending)) ? name : `${name}.${extension}`;
+}
+
+/**
+ * Attaches a file to a voucher (documentsapi POST /AttachedDocuments). The file is checked before anything is sent
+ * (attachedFile); it is never logged or echoed.
  */
 async function attachVoucherFile(
   client: EconomicClient,
@@ -4972,21 +5416,11 @@ async function attachVoucherFile(
   if (!/^\d{4}(\/\d{4})?$/.test(year)) {
     return errorResult('accountingYear must be written as e-conomic names it, e.g. 2026 or 2025/2026.');
   }
-  const contentType = typeof input.contentType === 'string' ? input.contentType : '';
-  const type = Object.hasOwn(ATTACHMENT_TYPES, contentType) ? ATTACHMENT_TYPES[contentType as keyof typeof ATTACHMENT_TYPES] : undefined;
-  if (!type) return errorResult('contentType must be application/pdf, image/jpeg or image/png.');
   if (input.onConflict !== undefined && input.onConflict !== 'fail' && input.onConflict !== 'merge') {
     return errorResult('onConflict must be fail or merge.');
   }
-  if (typeof input.fileBase64 !== 'string' || input.fileBase64.length > Math.ceil(MAX_ATTACHMENT_BYTES / 3) * 4) {
-    return errorResult('fileBase64 must be a base64 string of at most 9 MB.');
-  }
-  const bytes = decodeBase64Strict(input.fileBase64);
-  if (!bytes || bytes.byteLength === 0) return errorResult('fileBase64 is not valid base64.');
-  if (bytes.byteLength > MAX_ATTACHMENT_BYTES) return errorResult('The file is larger than 9 MB.');
-  if (!type.magic.every((byte, index) => bytes[index] === byte)) {
-    return errorResult(`The file is not a ${type.extension.toUpperCase()} (its first bytes do not match ${contentType}).`);
-  }
+  const file = attachedFile(input, ATTACHMENT_TYPES);
+  if (!file.ok) return file.result;
 
   const denied = writePolicyDenial(policy, {
     capability: 'attach_voucher_file',
@@ -4999,7 +5433,7 @@ async function attachVoucherFile(
 
   const form = multipartBody(
     { VoucherNumber: String(voucherNumber), AccountingYear: year, OnConflict: input.onConflict === 'merge' ? 'Merge' : 'Fail' },
-    { field: 'File', name: `bilag-${voucherNumber}.${type.extension}`, contentType, bytes },
+    { field: 'File', name: uploadName(input.fileName, `bilag-${voucherNumber}`, file.contentType), contentType: file.contentType, bytes: file.bytes },
   );
   const created = await callEndpoint(client, {
     serviceId: 'documents',
@@ -5008,7 +5442,43 @@ async function attachVoucherFile(
     rawBody: form.body,
     rawContentType: form.contentType,
   });
-  return jsonResult(`Attached a ${type.extension.toUpperCase()} to voucher ${voucherNumber} in ${year}.`, created ?? { voucherNumber, accountingYear: year });
+  const kind = (ATTACHMENT_EXTENSIONS[file.contentType] ?? 'pdf').toUpperCase();
+  return jsonResult(`Attached a ${kind} to voucher ${voucherNumber} in ${year}.`, created ?? { voucherNumber, accountingYear: year });
+}
+
+/**
+ * Attaches a PDF to a draft invoice (REST POST /invoices/drafts/{n}/attachment/file, multipart). e-conomic sends it
+ * with the invoice. The file is checked before anything is sent (attachedFile); it is never logged or echoed.
+ */
+async function attachSalesInvoiceFile(
+  client: EconomicClient,
+  input: GatewayJsonObject,
+  policy: EconomicPolicy,
+): Promise<GatewayToolResult> {
+  const draftInvoiceNumber = positiveInteger(input.draftInvoiceNumber);
+  if (draftInvoiceNumber === undefined || draftInvoiceNumber > 999999999) {
+    return errorResult('attach_sales_invoice_file needs draftInvoiceNumber (a positive whole number).');
+  }
+  const file = attachedFile(input, INVOICE_ATTACHMENT_TYPES);
+  if (!file.ok) return file.result;
+
+  const path = `/invoices/drafts/${draftInvoiceNumber}/attachment/file`;
+  const denied = writePolicyDenial(policy, { capability: 'attach_sales_invoice_file', method: 'POST', path });
+  if (denied) return denied;
+
+  const form = multipartBody(
+    {},
+    { field: 'file', name: uploadName(input.fileName, `fakturabilag-${draftInvoiceNumber}`, file.contentType), contentType: file.contentType, bytes: file.bytes },
+  );
+  const created = await callEndpoint(client, {
+    serviceId: 'rest',
+    method: 'POST',
+    pathTemplate: '/invoices/drafts/{number}/attachment/file',
+    pathParams: { number: draftInvoiceNumber },
+    rawBody: form.body,
+    rawContentType: form.contentType,
+  });
+  return jsonResult(`Attached a PDF to draft invoice ${draftInvoiceNumber}.`, created ?? { draftInvoiceNumber });
 }
 
 // Fields the caller may set on a customer; nested reference objects are built

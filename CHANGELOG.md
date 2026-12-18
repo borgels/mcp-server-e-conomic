@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.35.0
+
+- Files in and out the same way as the other servers: the shared
+  `src/attachments.ts` (and `test/attachments.test.ts`) from the server
+  template 0.10.0.
+- `get_document` with `number` and `pdf: true` no longer puts the PDF in the
+  answer when the host gives a `fileLinks` hook (new `./gateway` option): it
+  reads the record, asks the host for a short-lived link with the file's ids
+  only (`{ document, number }`) and answers with
+  `{ fileName, contentType, url, expiresAt }`. The person opens the link; the
+  host then calls the new `gateway.openFile(tool, ids, context)`, which streams
+  the PDF from e-conomic as it arrives (nothing is kept; a stream that holds a
+  credential is stopped). Without a hook the answer is the PDF as base64 (at
+  most 4 MB), as before.
+- New read tool `document_inbox`: the documents in e-conomic's inbox, i.e.
+  attached documents without a voucher number (`GET /AttachedDocuments/paged`
+  with the filter `voucherNumber$eq:$null:`), a page at a time (`page`,
+  `pageSize`). With `number`, a link to that document's PDF (or base64 without
+  a hook); a document that is on a voucher is refused.
+- New write tool `attach_sales_invoice_file` in `./gateway`: attaches a PDF (at
+  most 9 MB) to a draft invoice (`POST /invoices/drafts/{n}/attachment/file`,
+  multipart), which e-conomic sends with the invoice. Logged by the draft
+  invoice number only.
+- `attach_voucher_file` checks the file with `decodeFileInput`: strict base64,
+  the size before anything is decoded (9 MiB, the documents API's
+  `x-max-file-upload-size-in-bytes`), and the type by its first bytes.
+  `contentType` is now optional and, when given, must name the same type. New
+  optional `fileName`; the name sent to e-conomic is made safe and always has
+  the extension of the file's type. The standalone server's
+  `economic_attach_voucher_file` and `economic_attach_sales_invoice_file` use
+  the same check (the voucher tool's `contentType` no longer defaults to PDF).
+- The two attach tools carry a `file` mark in `economicGatewayTools` and the
+  catalog: `{ field, nameField?, typeField?, maxBytes, types }`, so a host can
+  fill the file itself.
+- No tool removes an attached document: the fence still refuses every DELETE
+  but on drafts, and `deletebulk`.
+
 ## 0.34.0
 
 - Every field in the input schema of the write tools (create, change, delete,

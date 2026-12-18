@@ -15,6 +15,8 @@ export interface EndpointCallInput {
   rawContentType?: string;
   /** Read the answer as bytes (EconomicBinaryBody), at most maxBytes. */
   binary?: { maxBytes: number };
+  /** Pass the answer on as a stream (EconomicStreamBody). */
+  stream?: true;
   idempotencyKey?: string;
 }
 
@@ -29,6 +31,7 @@ export async function callEndpoint(client: EconomicClient, input: EndpointCallIn
     body: input.body,
     ...(input.rawBody !== undefined ? { rawBody: input.rawBody, rawContentType: input.rawContentType } : {}),
     ...(input.binary ? { binary: input.binary } : {}),
+    ...(input.stream ? { stream: true as const } : {}),
     idempotencyKey: input.idempotencyKey,
   };
   if (endpoint.surface === 'rest') {

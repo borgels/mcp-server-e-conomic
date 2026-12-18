@@ -397,6 +397,23 @@ export function economicGatewayContractFixture(
         { number: 6001, pageCount: 1, voucherNumber: 501, accountingYear: '2026' },
       ]);
 
+    case 'document_inbox':
+      if (input.number !== undefined) {
+        return {
+          text: 'Fetched e-conomic contract PDF.',
+          structuredContent: { contentType: 'application/pdf', sizeBytes: 9, base64: 'JVBERi0xLjcK' },
+        };
+      }
+      return collectionFixture('Fetched the e-conomic contract document inbox.', input, [
+        { number: 6003, pageCount: 1, voucherNumber: null, accountingYear: null },
+      ]);
+
+    case 'attach_sales_invoice_file':
+      return {
+        text: 'Attached a contract PDF to a draft invoice.',
+        structuredContent: { mode: 'contract', draftInvoiceNumber: numberOr(input.draftInvoiceNumber, 0) },
+      };
+
     case 'attach_voucher_file':
       return {
         text: 'Attached a contract document.',

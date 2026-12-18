@@ -279,7 +279,7 @@ describe('review of #78', () => {
   it('attaches a file exactly at 9 MB and refuses one byte more', async () => {
     const pdfOf = (size: number) => {
       const bytes = new Uint8Array(size);
-      bytes.set([0x25, 0x50, 0x44, 0x46]);
+      bytes.set([0x25, 0x50, 0x44, 0x46, 0x2d]);
       return Buffer.from(bytes).toString('base64');
     };
     const { gateway, requests } = fakeEconomic();
@@ -294,7 +294,7 @@ describe('review of #78', () => {
     const result = await gateway.callTool('attach_voucher_file', {
       accountingYear: '2026', voucherNumber: 1, contentType: 'application/pdf', fileBase64: 'JVBERh==',
     }, context);
-    expect(result.content[0]?.text).toBe('fileBase64 is not valid base64.');
+    expect(result.content[0]?.text).toMatch(/^fileBase64 is not valid base64/);
     expect(requests).toEqual([]);
   });
 });
