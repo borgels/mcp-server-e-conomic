@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Every field in the input schema of the write tools (create, change, delete,
+  book, match, and the batch tools' rows) has a short Danish `title`, also
+  nested fields and the fields of lines, e.g. "Kundenummer", "Fakturadato",
+  "Forfaldsdato" and "Beløb". A host can show it to the person instead of the
+  field's key. The descriptions stay English for the AI; a field with fixed
+  values explains each value in its description (`contentType` of
+  `attach_voucher_file` now does too). Lines get a description of `quantity`.
+  `test/field-titles.test.ts` fails when a write tool's field has no title.
+
 ## 0.33.1
 
 - A read (GET) that e-conomic answers with 500, 502, 503 or 504, or whose
