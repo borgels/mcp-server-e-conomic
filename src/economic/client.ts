@@ -74,12 +74,26 @@ export interface EconomicRequestOptions {
    * larger than `maxBytes`. The result is an EconomicBinaryBody.
    */
   binary?: { maxBytes: number };
+  /**
+   * Pass a successful answer on as a stream (a file for a person's browser) instead of reading it. The result is an
+   * EconomicStreamBody. Nothing is kept: the bytes go on as they arrive, and a stream that holds one of the client's
+   * credentials is stopped with an error.
+   */
+  stream?: true;
 }
 
 /** A successful binary answer (`binary` option). */
 export interface EconomicBinaryBody {
   readonly contentType: string;
   readonly bytes: Uint8Array;
+}
+
+/** A successful answer passed on as a stream (`stream` option). */
+export interface EconomicStreamBody {
+  readonly body: ReadableStream<Uint8Array>;
+  readonly contentType: string;
+  /** The size e-conomic declared (Content-Length), when it did. */
+  readonly sizeBytes?: number;
 }
 
 export interface EconomicRawBodyOptions {
@@ -251,6 +265,10 @@ export class EconomicClient {
       return (await readBinaryBody(response, options.binary.maxBytes)) as T;
     }
 
+    if (response.ok && options.stream) {
+      return streamBody(response, this.redactor) as T;
+    }
+
     if (!response.ok) {
       // e-conomic has answered with its status: a body that cannot be read (a timeout or a dropped connection) is
       // left out, so the error is the status alone and keeps its status and request id.
@@ -417,6 +435,37 @@ async function readBinaryBody(response: Response, maxBytes: number): Promise<Eco
     }
   }
   return { contentType, bytes: new Uint8Array(Buffer.concat(chunks)) };
+}
+
+/**
+ * A successful answer as a stream, passed on as it arrives. Each chunk is checked, together with the end of the one
+ * before it, for the client's credentials (as Latin-1 text: the tokens are printable ASCII); a stream that holds one
+ * is stopped with an error and the rest is not read.
+ */
+function streamBody(response: Response, redactor: SecretRedactor): EconomicStreamBody {
+  const contentType = (response.headers.get('content-type') ?? 'application/octet-stream').split(';')[0]!.trim();
+  const declaredText = response.headers.get('content-length');
+  const declared = declaredText === null ? Number.NaN : Number(declaredText);
+  const overlap = Math.max(0, redactor.longest - 1);
+  let tail = '';
+  const guard = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      const text = tail + Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('latin1');
+      if (redactor.holdsSecret(text)) {
+        controller.error(new Error('The file was stopped: it holds a credential.'));
+        return;
+      }
+      tail = overlap > 0 ? text.slice(-overlap) : '';
+      controller.enqueue(chunk);
+    },
+  });
+  const source: ReadableStream<Uint8Array> = response.body ?? new ReadableStream<Uint8Array>({ start: controller => controller.close() });
+  const body = source.pipeThrough(guard);
+  return {
+    body,
+    contentType: redactor.holdsSecret(contentType) || contentType === '' ? 'application/octet-stream' : contentType,
+    ...(Number.isSafeInteger(declared) && declared >= 0 ? { sizeBytes: declared } : {}),
+  };
 }
 
 /** Reads at most `limit` bytes of the body as text and cancels the rest. */

@@ -15,6 +15,7 @@ import { encodePathParam } from '../economic/path-params.js';
 import { writeAuditEvent } from '../economic/audit.js';
 import { assertNoBankChange } from '../economic/bank-fields.js';
 import { formatUnknownError } from '../errors.js';
+import { decodeFileInput, type FileType } from '../attachments.js';
 
 const serviceIds = ECONOMIC_SERVICES.map(service => service.id) as [string, ...string[]];
 const serviceIdSchema = z.enum(serviceIds);
@@ -631,13 +632,13 @@ export function registerEconomicTools(server: McpServer, client: EconomicClient)
     {
       title: 'Attach Voucher File',
       description:
-        'Upload a binary attachment (typically a PDF) to an existing voucher in a daybook journal. The voucher must already exist.',
+        'Upload a PDF, JPEG or PNG (standard base64, at most 9 MB; the type is read from the file) to an existing voucher in a daybook journal. The voucher must already exist.',
       inputSchema: {
         journalNumber: z.union([z.string().trim().min(1), z.number().int()]),
         accountingYear: z.string().trim().min(1),
         voucherNumber: z.union([z.string().trim().min(1), z.number().int()]),
         fileBase64: z.string().trim().min(1),
-        contentType: z.string().trim().min(1).default('application/pdf'),
+        contentType: z.string().trim().min(1).optional(),
         idempotencyKey: z.string().trim().min(8),
       },
       annotations: {
@@ -677,13 +678,13 @@ export function registerEconomicTools(server: McpServer, client: EconomicClient)
         throw new Error(`Attach blocked by policy: ${decision.reason}`);
       }
 
-      const bytes = decodeBase64(input.fileBase64);
+      const file = checkedFile(input.fileBase64, input.contentType, VOUCHER_FILE_TYPES);
 
       try {
         const result = await client.restRawBody(path, {
           method: 'PUT',
-          body: bytes,
-          contentType: input.contentType,
+          body: file.bytes,
+          contentType: file.contentType,
           idempotencyKey: input.idempotencyKey,
         });
 
@@ -759,7 +760,7 @@ export function registerEconomicTools(server: McpServer, client: EconomicClient)
     {
       title: 'Attach Sales Invoice File',
       description:
-        'Upload a supporting document (typically a PDF) to an existing draft sales invoice so it can travel with the invoice. The draft must already exist. The file is sent as multipart/form-data via POST, as the e-conomic draft invoice attachment endpoint requires.',
+        'Upload a PDF (standard base64, at most 9 MB) to an existing draft sales invoice so it can travel with the invoice. The draft must already exist. The file is sent as multipart/form-data via POST, as the e-conomic draft invoice attachment endpoint requires.',
       inputSchema: {
         draftInvoiceNumber: z.union([z.string().trim().min(1), z.number().int()]),
         fileBase64: z.string().trim().min(1),
@@ -798,7 +799,8 @@ export function registerEconomicTools(server: McpServer, client: EconomicClient)
         throw new Error(`Attach blocked by policy: ${decision.reason}`);
       }
 
-      const form = buildMultipartFormData('file', sanitizeFileName(input.fileName), decodeBase64(input.fileBase64));
+      const file = checkedFile(input.fileBase64, undefined, INVOICE_FILE_TYPES);
+      const form = buildMultipartFormData('file', sanitizeFileName(input.fileName), file.bytes);
 
       try {
         const result = await client.restRawBody(path, {
@@ -1017,9 +1019,22 @@ function operationPath(operation: PreparedOperation): string {
   );
 }
 
-function decodeBase64(value: string): Uint8Array {
-  const cleaned = value.replace(/\s+/g, '');
-  return new Uint8Array(Buffer.from(cleaned, 'base64'));
+/** The largest file e-conomic takes as an attachment, in bytes (9 MiB). */
+const MAX_FILE_BYTES = 9_437_184;
+const VOUCHER_FILE_TYPES: readonly FileType[] = ['pdf', 'jpeg', 'png'];
+const INVOICE_FILE_TYPES: readonly FileType[] = ['pdf'];
+
+/**
+ * A file given as base64, checked with decodeFileInput (src/attachments.ts): strict base64, the size before anything
+ * is decoded, the type by the first bytes. Throws our own message, which never repeats the file.
+ */
+function checkedFile(base64: string, contentType: string | undefined, types: readonly FileType[]): { bytes: Uint8Array; contentType: string } {
+  const file = decodeFileInput(
+    { fileName: '', contentBase64: base64, ...(contentType === undefined ? {} : { contentType }) },
+    { maxBytes: MAX_FILE_BYTES, types },
+  );
+  if (!file.ok) throw new Error(file.message.replace('contentBase64', 'fileBase64'));
+  return { bytes: file.bytes, contentType: file.contentType };
 }
 
 function jsonToolResult(data: unknown) {

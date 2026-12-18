@@ -172,6 +172,21 @@ export class SecretRedactor {
     return this.values.size;
   }
 
+  /** The length of the longest credential value held (0 when none). */
+  get longest(): number {
+    let longest = 0;
+    for (const value of this.values) longest = Math.max(longest, value.length);
+    return longest;
+  }
+
+  /** True when `value` holds one of the credential values whole. Patterns are not applied: data is not a header. */
+  holdsSecret(value: string): boolean {
+    for (const secret of this.values) {
+      if (value.includes(secret)) return true;
+    }
+    return false;
+  }
+
   /**
    * True when `value` holds a piece of a credential value (MIN_SECRET_LENGTH characters or more), or a credential
    * holds it whole: such a value is not passed on, even where redaction would leave it unchanged.
