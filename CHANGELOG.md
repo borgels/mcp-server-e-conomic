@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.34.0
 
 - Every field in the input schema of the write tools (create, change, delete,
   book, match, and the batch tools' rows) has a short Danish `title`, also
@@ -888,7 +888,7 @@ Conditional booking (booking duty) — booking stays denied by default:
   CVR, agreement number, modules, settings — instead of the anonymous REST
   root document. Use it to confirm which agreement the server is connected to.
 
-## Unreleased
+## 0.34.0
 
 ## 0.5.0
 
