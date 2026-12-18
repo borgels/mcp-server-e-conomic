@@ -556,6 +556,8 @@ function buildEndpointOperations(): EndpointOperation[] {
     customEndpoint('rest', 'GET', '/invoices/totals', 'Totals of draft and booked invoices (unpaid, overdue, paid).', 'read'),
     customEndpoint('rest', 'GET', '/vat-types/{number}/vat-report-setups', 'The VAT return fields of a VAT type.', 'read'),
     customEndpoint('rest', 'GET', '/invoices/drafts/{number}/pdf', 'Fetch the PDF of a draft invoice.', 'read'),
+    // A PDF attached to a draft invoice, sent with it (multipart). Nothing is booked or sent.
+    customEndpoint('rest', 'POST', '/invoices/drafts/{number}/attachment/file', 'Attach a PDF to a draft invoice.', 'draft'),
     customEndpoint('booked-entries', 'POST', '/booked-entries/match', 'Match booked entries.', 'dangerous'),
   );
 

@@ -27,6 +27,15 @@ The gateway exports:
   e-conomic additions: `broad` (true only for `get_entity`), `defaultRead` and
   `module` (the add-on module a tool belongs to: `project`, `dimension` or
   `subscription`).
+  A tool that puts a file into e-conomic (`attach_voucher_file`,
+  `attach_sales_invoice_file`) carries a `file` mark, in its definition and
+  its catalog entry: `{ field, nameField?, typeField?, maxBytes, types }`.
+  `field` is the input field that takes the file as standard base64,
+  `nameField` and `typeField` the fields for its name and MIME type, `maxBytes`
+  the largest file (decoded) and `types` the accepted types by short name
+  (`pdf`, `jpeg`, `png`). A host can fill the fields itself, for example with a
+  file it copies from another system; the server checks the file again (strict
+  base64, the size before anything is decoded, the type by its first bytes).
 - `economicServiceCatalog`: the frozen service catalog: services, their
   resources, and every allowlisted endpoint with `access: 'read' | 'write'`.
 - `resolveEconomicReadTarget(tool, input)`: what a read call will read, with
@@ -44,13 +53,38 @@ The gateway exports:
 - `createEconomicGateway(options)`: a factory taking `appSecretToken`
   (required outside contract mode), an optional single-tenant
   `agreementGrantToken`, optional base URLs, timeout, `fetchImpl`,
-  `contractMode`, `enableWrites` and `policy` (the host policy, below).
+  `contractMode`, `enableWrites`, `policy` (the host policy, below) and
+  `fileLinks` (file links, below).
 - `gateway.callTool(name, input, context?)` with
   `context = { caller?, requestId?, credentials?: { agreementGrantToken } }`.
   A multi-tenant host passes each company's agreement grant token per call.
   When `credentials` is present it is the only source of the token for that
   call.
+- `gateway.openFile(tool, ids, context?)`: opens a PDF a link was made for
+  (see "File links" below), as a stream.
 - `EconomicGateway`: the type of a gateway instance.
+
+### File links
+
+A PDF is never put in an answer as bytes when the host gives a `fileLinks`
+hook. `get_document` (with `number` and `pdf: true`) and `document_inbox`
+(with `number`) read the record first, then call
+`fileLinks({ tool, ids, fileName, contentType })` with the file's ids only
+(`{ document, number }`, where `document` is `attached`, `booked-invoice` or
+`draft-invoice`) and answer with
+`{ fileName, contentType, url, expiresAt }`: the host's short-lived https link,
+which the person opens in the browser. When the link is opened, the host calls
+`gateway.openFile(tool, ids, context)` with the same tool and ids and the
+call's credentials. The tool must be offered on the instance (the host
+policy applies), and the ids must be exactly the ones the tool gave. The
+answer is `{ ok: true, body, fileName, contentType, sizeBytes? }`, where
+`body` streams the PDF from e-conomic as it arrives (nothing is kept, and a
+stream that holds a credential is stopped), or `{ ok: false, result }` with an
+error result in the same form as `callTool`'s. The file name is a fixed word and
+the number (`bilag-6001.pdf`, `faktura-70001.pdf`, `fakturakladde-7.pdf`),
+never a value from e-conomic. A link that is not https with an ISO 8601 expiry,
+or an error from the hook, is refused with `FILE_LINK_REFUSED`. Without a hook
+the two tools answer as before, with the PDF as base64 (at most 4 MB).
 
 The embedded gateway never reads `ECONOMIC_*` environment variables
 (credentials, base URLs, timeout, write and policy flags); those configure the
@@ -139,7 +173,8 @@ is the default. Anything else is refused before a request is sent.
 | `dimension_overview` | `dimensions:dimensions`, `dimensions:values`, `dimensions:distributions`, `dimensions:dimension-data/draft-entries`, `dimensions:dimension-data/sales-document-lines`, `dimensions:dimension-data/booked-entries`, `dimensions:dimension-data/booked-invoice-lines` (needs the dimension module) |
 | `subscription_overview` | `subscriptions:Subscriptions`, `subscriptions:Subscribers`, `subscriptions:subscriptionlines` (needs the subscription module; a 401 is never turned into a module answer) |
 | `project_overview` | `projects:Projects`, `projects:project-activities`, `projects:Activities/allowed` (query `employeeNumber`, `projectNumber`), `projects:Projects/allowed` (query `employeeNumber`), `projects:Mileages`, `projects:MileagePrices`, `projects:TimeEntryPrices`, `projects:ProjectGroups`, `projects:ProjectStatuses`, `projects:CostTypes`, `projects:Activities`, `projects:ActivityGroups`, `projects:Employees`, `projects:EmployeeGroups`, `projects:TimeEntries` (needs the project module) |
-| `get_document` | `documents:AttachedDocuments`, `rest:invoices/booked`, `rest:invoices/drafts`; with `number` and `pdf: true` the record's PDF as base64 (at most 4 MB) |
+| `get_document` | `documents:AttachedDocuments`, `rest:invoices/booked`, `rest:invoices/drafts`; with `number` and `pdf: true` a link to the record's PDF (see File links), or the PDF as base64 (at most 4 MB) where the host gives no links |
+| `document_inbox` | `documents:AttachedDocuments` filtered on no voucher number (`voucherNumber$eq:$null:`): the documents in e-conomic's inbox, a page at a time (`page`, `pageSize` 1-100, default 20); with `number`, a link to that document's PDF (refused when the document is on a voucher) |
 | `accounting_entries` | `booked-entries:booked-entries`, `booked-entries:booked-entries/matched-pairs`, `journals:draft-entries` |
 | `get_entity` | **Broad** (`broad: true`): one record from any read endpoint in the service catalog, by `serviceId`/`resource`/`number` or a self URL. Give it only to callers that may read all of the agreement's data. |
 
@@ -173,7 +208,8 @@ Write gateway tools, disabled by default:
 | `create_draft_quote`, `create_draft_order` | write | Draft quote or draft order, built like a draft invoice (not sent) |
 | `update_draft_quote`, `update_draft_order` | write | Changes a draft quote or draft order that is neither sent nor archived: dates, currency (with `exchangeRate`, required when the currency changes), payment terms, recipient, reference, notes, or all its lines. Moves it to another customer only when `customerNumber` is given (read-merge-write; keeps its number, not sent) |
 | `upgrade_quote`, `upgrade_order` | write | Turns a draft quote into a draft order or draft invoice, or a draft order into a draft invoice, with e-conomic's upgrade template (not booked, not sent) |
-| `attach_voucher_file` | write | Attaches a PDF, JPEG or PNG (at most 9 MB, type checked by its first bytes) to a voucher by voucher number and accounting year (documentsapi). Fails when the voucher already has a document, unless `onConflict: merge`. The file is never logged |
+| `attach_voucher_file` | write | Attaches a PDF, JPEG or PNG (at most 9 MB, type read from its first bytes; `contentType` is optional and checked against it) to a voucher by voucher number and accounting year (documentsapi). Optional `fileName`. Fails when the voucher already has a document, unless `onConflict: merge`. The file and its name are never logged |
+| `attach_sales_invoice_file` | write | Attaches a PDF (at most 9 MB, type read from its first bytes) to a draft invoice (`POST /invoices/drafts/{n}/attachment/file`); e-conomic sends it with the invoice. Optional `fileName`. The file and its name are never logged |
 | `set_entry_dimensions` | write | Sets a dimension value on a draft journal entry or a draft sales document line (adds it or changes it); dimensions and values themselves are not created or deleted |
 | `add_subscriber` | write | Adds a customer to a subscription from a start date (needs the subscription module) |
 | `end_subscriber` | write | Sets the last day a subscriber can be invoiced (`expiryDate`); nothing is deleted |

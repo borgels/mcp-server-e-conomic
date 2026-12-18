@@ -302,7 +302,9 @@ describe('declared upstream requests', () => {
     attach_voucher_file: [
       { accountingYear: '2026', voucherNumber: 501, contentType: 'application/pdf', fileBase64: 'JVBERi0xLjcK' },
       { accountingYear: '2025/2026', voucherNumber: 501, contentType: 'image/png', fileBase64: 'iVBORw0KGgo=', onConflict: 'merge' },
+      { accountingYear: '2026', voucherNumber: 501, fileBase64: 'JVBERi0xLjcK', fileName: 'kvittering.pdf' },
     ],
+    attach_sales_invoice_file: [{ draftInvoiceNumber: 7, fileBase64: 'JVBERi0xLjcK' }, { draftInvoiceNumber: 7, fileBase64: 'JVBERi0xLjcK', fileName: 'Bilag.pdf' }],
     upsert_customer: [
       { name: 'C', currency: 'DKK', customerGroupNumber: 1, paymentTermsNumber: 1, vatZoneNumber: 1 },
       { customerNumber: 1, name: 'C' },
@@ -354,6 +356,7 @@ describe('declared upstream requests', () => {
     if (batch) return [{ items: inputsFor(batch.rowTool) }];
     if (name === 'check_connection' || name === 'company_context') return [{}];
     if (name === 'overdue_by_customer') return [{}, { limit: 3 }];
+    if (name === 'document_inbox') return [{}, { page: 1, pageSize: 5 }, { number: 7 }];
     if (name === 'bills_due') return [{}, { fromDate: '2026-12-01', toDate: '2026-12-31', limit: 5 }];
     if (name === 'key_figures') return [{}, { accountingYear: '2026', period: 3 }, { accountingYear: '2025', compare: false }, { fromDate: '2025-11-01', toDate: '2026-01-31' }];
     if (name === 'get_entity') {
